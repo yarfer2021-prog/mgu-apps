@@ -38,7 +38,7 @@ const CONFIG_FILE = 'active-sound.json';
 function loadConfig(dir, log) {
     // defaults for a B58 (G05 X5 40i): 7000 rpm, 450 Nm. Change both on the Setup page if your engine differs.
     // output 'car' = head unit (no phone). Without the PCM tool the player falls back to the phone by itself.
-    const cfg = { profile: E.DEFAULT, on: false, volume: 0.6, output: 'car', predictMs: 120,
+    const cfg = { profile: E.DEFAULT, on: false, volume: 0.6, output: 'car', predictMs: 60,
         realRedline: 7000, maxTorque: 450, tune: {}, character: 'subtle', followMode: true };
     try {
         const v = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'));

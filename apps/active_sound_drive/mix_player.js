@@ -37,12 +37,12 @@ const SHM = '/dev/shm';
 const RATE = 24000;          // the PCM we send is 24 kHz stereo; the mixer upsamples it into the music ring
 const MUSIC_RING = 48000;    // the ring CarPlay and Android Auto actually play music through is 48 kHz
 // Names the car uses for that music channel (TomWrks Sound mixes into exactly these).
-const MUSIC_NAMES = ['CarPlayMain_CF_48_STEREO', 'AndroidAutoMedia_CF_48_STEREO', 'CarPlayMusic_CF_48_STEREO'];
-// Only music streams may be touched: writing into an unrelated channel (a sink, a phone stream) is
-// exactly what must not happen, so there is deliberately no "any 48 kHz" fallback.
-const MUSIC_RE = /carplay|android.?auto|music/i;
+const MUSIC_NAMES = ['CarPlayMain_CF_48_STEREO', 'CarPlayMusic_CF_48_STEREO', 'AndroidAutoMedia_CF_48_STEREO'];
+// Restrict this workaround to known CarPlay/Android Auto music stream families. A generic "music"
+// match can select PhoneMusic or a BMW sink, which is not the stream the user asked us to modify.
+const MUSIC_RE = /^(?:CarPlay(?:Main|Music)?|AndroidAutoMedia)_CF_(?:48|24)_STEREO$/i;
 const TICK_MS = 10;
-const LEAD_MS = 100;         // ahead of the clock, like a small audio buffer
+const LEAD_MS = 20;          // keep only a short live buffer; the Python mixer has its own ring guard
 const RING = /^smartx_(.+)_p_ringbuffer$/;
 
 /** Can this file be started: exists, readable and executable. */
@@ -116,14 +116,13 @@ function pickChannel(dir, preferred) {
     const first = (test) => all.filter(test)[0] || null;
     if (preferred) {
         const hit = byName(preferred);
-        if (hit) return hit;
+        if (hit && hit.rate === MUSIC_RING && MUSIC_RE.test(hit.name)) return hit;
     }
     let i, hit;
     for (i = 0; i < MUSIC_NAMES.length; i++) { hit = byName(MUSIC_NAMES[i]); if (hit) return hit; }
-    hit = first((c) => c.rate === MUSIC_RING && MUSIC_RE.test(c.name));
-    if (hit) return hit;
-    // other firmware: a 24 kHz music stream, if that is all the car offers
-    return first((c) => c.rate === RATE && MUSIC_RE.test(c.name));
+    // The vendored mixer reads/writes the SmartX ring as 48 kHz and upsamples 24 kHz input.
+    // A 24 kHz ring is not a safe fallback: it can be mis-timed or mis-pitched by that mixer.
+    return first((c) => c.rate === MUSIC_RING && MUSIC_RE.test(c.name));
 }
 
 /** 48 kHz -> 24 kHz, S16LE stereo: average two frames (two poles of the same decimation). */
@@ -235,7 +234,7 @@ class RingMixPlayer {
         try {
             child = this.spawn(python, [this.tool, 'mix', c.name, String(RATE)], { stdio: ['pipe', 'pipe', 'pipe'] });
         } catch (e) { this.state('error', 'mixer did not start: ' + e.message); return false; }
-        const run = { child: child, t0: Date.now(), produced: 0, timer: null, error: '', said: '', accepted: false };
+        const run = { child: child, t0: Date.now(), produced: 0, timer: null, error: '', said: '', accepted: false, blocked: false };
         this.run = run;
         this.channel = c;
         this.stats = { written: 0, underruns: 0, late: 0, progress: 0 };
@@ -262,6 +261,14 @@ class RingMixPlayer {
         });
         child.on('error', (e) => this.fail(run, 'mixer: ' + e.message));
         child.stdin.on('error', (e) => this.fail(run, 'music stream: ' + e.message));
+        // Do not keep queueing PCM into a backed-up child pipe. On drain, discard stale catch-up
+        // audio and resume close to the live timeline; this bounds memory and prevents long lag.
+        child.stdin.on('drain', () => {
+            if (this.run !== run) return;
+            run.blocked = false;
+            run.produced = Math.floor((Date.now() - run.t0 + LEAD_MS) / 1000 * RATE);
+            this.pump(run, c.rate);
+        });
         child.on('close', (code) => {
             if (this.run !== run) return;
             this.fail(run, 'mixer stopped (code ' + code + ')' + (err ? ': ' + err.trim().split('\n').pop().slice(0, 160) : ''));
@@ -270,29 +277,27 @@ class RingMixPlayer {
         this.lastError = '';
         run.said = '';
         this.state('playing', 'Mixing into ' + c.name);
-        // The first block goes out a moment later: if the mixer refuses the ring it prints why first, and that
-        // message is what the Setup test shows instead of a bare broken pipe.
-        setTimeout(() => {
-            if (this.run !== run) return;
-            this.lastAccepted = run.accepted;
-            run.timer = setInterval(() => this.pump(run, c.rate), TICK_MS);
-            this.pump(run, c.rate);
-        }, 120);
+        // Start feeding immediately. Pipe and child error handlers surface an unavailable ring;
+        // holding a 120 ms startup buffer only delays the engine sound.
+        run.timer = setInterval(() => this.pump(run, c.rate), TICK_MS);
+        this.pump(run, c.rate);
         return true;
     }
 
     pump(run, rate) {
-        if (this.run !== run) return;
+        if (this.run !== run || run.blocked) return;
         const due = Math.floor((Date.now() - run.t0 + LEAD_MS) / 1000 * RATE);
         let want = due - run.produced;
         if (want > RATE / 4) { run.produced = due - RATE / 50; want = RATE / 50; }   // after a stall: resync
         while (want > 0) {
             const n = Math.min(240, want);                  // 10 ms of 24 kHz audio
             const pcm = downsample(this.synth.renderS16(n * 2));
-            try { run.child.stdin.write(pcm); } catch (e) { return this.fail(run, 'music stream: ' + e.message); }
+            let accepted;
+            try { accepted = run.child.stdin.write(pcm); } catch (e) { return this.fail(run, 'music stream: ' + e.message); }
             run.produced += n;
             this.stats.written += n;
             want -= n;
+            if (!accepted) { run.blocked = true; break; }
         }
     }
 

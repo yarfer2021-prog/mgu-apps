@@ -24,15 +24,16 @@ const TOOL = path.join(__dirname, '../native/sound-mix/alsa_play.py');
     const pick = pickChannel(dir);
     assert.strictEqual(pick.name, 'CarPlayMain_CF_48_STEREO', 'the 48 kHz music ring wins');
     assert.strictEqual(pick.rate, MUSIC_RING);
-    assert.strictEqual(pickChannel(dir, 'MediaSink_Front_CF_48_STEREO').rate, 48000, 'explicit choice honoured');
-    // other firmware: only a 24 kHz CarPlay stream is there - still better than nothing
+    assert.strictEqual(pickChannel(dir, 'MediaSink_Front_CF_48_STEREO').name, 'CarPlayMain_CF_48_STEREO', 'an explicit sink choice is rejected in favor of CarPlay');
+    // A 24 kHz ring is not safe for the vendored mixer, which expects a 48 kHz music ring.
     const old = fs.mkdtempSync(path.join(os.tmpdir(), 'mix-24-'));
     fs.writeFileSync(path.join(old, 'smartx_CarPlayMain_CF_24_STEREO_p_ringbuffer'), '');
-    assert.strictEqual(pickChannel(old).rate, RATE, '24 kHz CarPlay stream as fallback');
+    assert.strictEqual(pickChannel(old), null, '24 kHz ring is refused');
     assert.strictEqual(pickChannel(fs.mkdtempSync(path.join(os.tmpdir(), 'mix-empty-'))), null);
     // a 48 kHz channel that is not music (a sink, a phone stream) must never be written to
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'mix-other-'));
-    ['smartx_MediaSink_Front_CF_48_STEREO_p_ringbuffer', 'smartx_Phone_CF_24_STEREO_p_ringbuffer']
+    ['smartx_MediaSink_Front_CF_48_STEREO_p_ringbuffer', 'smartx_Phone_CF_24_STEREO_p_ringbuffer',
+        'smartx_PhoneMusic_CF_48_STEREO_p_ringbuffer', 'smartx_NaviAnnouncement_CF_48_STEREO_p_ringbuffer']
         .forEach((n) => fs.writeFileSync(path.join(other, n), ''));
     assert.strictEqual(pickChannel(other), null, 'no mixing into a sink or a phone stream');
 
@@ -47,6 +48,11 @@ const TOOL = path.join(__dirname, '../native/sound-mix/alsa_play.py');
 }
 
 /* ---------- the mixer against a fake SmartX ring buffer ---------- */
+if (process.platform === 'win32') {
+    // Python's non-blocking pipe API used by alsa_play.py is Linux-oriented; Windows can still run
+    // the JS selection/player tests below, but cannot validate the native SmartX integration.
+    console.log('native SmartX ring integration skipped on Windows');
+} else {
 function writeRing(dir, state) {
     const file = path.join(dir, 'smartx_CarPlayMain_CF_48_STEREO_p_ringbuffer');
     const period = 1024, periods = 4, ch = 2, fmt = 2, ss = 2, off = 64, rel = 8;
@@ -146,6 +152,7 @@ function peaks(state) {
     assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => /\.tmp/.test(f)), [], 'no temp files');
     console.log('carplay mix tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
+}
 
 /* ---------- the player wrapper: availability, state, stop ---------- */
 {
@@ -173,7 +180,7 @@ function peaks(state) {
     });
     assert.strictEqual(p2.start(), true);
     assert.ok(p2.playing());
-    // the first block is deliberately late (120 ms): the mixer says first whether it takes the stream
+    // PCM pumping begins immediately with a short lead.
     setTimeout(() => {
         try {
             assert.ok(written.length >= 1 && synths >= 1, 'pumped after the start delay');

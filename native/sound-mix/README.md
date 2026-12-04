@@ -32,8 +32,10 @@ the app, only while sound is on.
   channel: under CarPlay the car closes that channel.
 - The music plays from the **48 kHz** ring (`CarPlayMain_CF_48_STEREO`, `AndroidAutoMedia_CF_48_STEREO`);
   our PCM goes in at 24 kHz and the tool upsamples it (`mix <Channel> 24000`). Only CarPlay / Android
-  Auto music streams are ever touched — never a sink or a phone channel — and if none is found the
-  output says so instead of writing somewhere else.
+  Auto music streams are ever touched — never a sink or a phone channel. A 24 kHz ring is refused:
+  the tool's clock and ring handling assume 48 kHz. If no supported stream is found, output says so.
+- The app sends only 20 ms of PCM ahead and starts immediately. If its pipe backs up, it pauses writes
+  and skips stale audio on resume, preventing an ever-growing delay.
 - Mixing into another process's buffer is a hack, not a supported BMW interface. Worst case it is
   audible as crackle, or the music stream restarts. Nothing is written to the car's coding.
 - Unverified on a G05: the code was proven by its author on a G21 (iDrive 7). Treat the first run as
