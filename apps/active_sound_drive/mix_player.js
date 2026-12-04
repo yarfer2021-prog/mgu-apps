@@ -18,11 +18,72 @@ const path = require('path');
 const cp = require('child_process');
 
 const TOOL = '/var/opt/mgu-sound-mix/current/alsa_play.py';
+// The head unit has no python3 on PATH: the interpreter comes with the mgu-python tool, which installs
+// into /var/opt/mgu-python/current/bin. spawn('python3') then fails with ENOENT even though it is
+// there, so every candidate is looked up on disk first.
+const PYTHON = [
+    '/var/opt/mgu-python/current/bin/python3',
+    '/var/opt/mgu-python/current/bin/python',
+    '/usr/bin/python3',
+    '/usr/local/bin/python3',
+    '/bin/python3',
+    '/usr/bin/python3.12',
+    '/usr/bin/python3.11',
+];
+const PYTHON_NAMES = ['python3', 'python', 'python3.12', 'python3.11', 'python3.10', 'python3.9'];
+const PYTHON_DIRS = ['/var/opt/mgu-python/current/bin', '/usr/bin', '/usr/local/bin', '/bin'];
+PYTHON_DIRS.forEach((d) => { if (PYTHON.indexOf(d + '/python3') < 0) PYTHON.push(d + '/python3'); });
 const SHM = '/dev/shm';
 const RATE = 24000;          // the mixer takes 4-byte stereo frames at 24 kHz (CarPlay music channels)
 const TICK_MS = 10;
 const LEAD_MS = 100;         // ahead of the clock, like a small audio buffer
 const RING = /^smartx_(.+)_p_ringbuffer$/;
+
+/** Can this file be started: exists, readable and executable. */
+function canExec(file) {
+    try {
+        if (!fs.statSync(file).isFile()) return false;
+        fs.accessSync(file, fs.constants.R_OK | fs.constants.X_OK);
+        return true;
+    } catch (_) { return false; }
+}
+
+/** A python interpreter in this directory, whatever the tool named it (python3, python, python3.12, ...). */
+function pythonIn(dir) {
+    let i;
+    for (i = 0; i < PYTHON_NAMES.length; i++) {
+        const p = dir + '/' + PYTHON_NAMES[i];
+        if (canExec(p)) return p;
+    }
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (_) { return ''; }
+    names.sort();
+    for (i = 0; i < names.length; i++) {
+        if (/^python[0-9.]*$/.test(names[i]) && canExec(dir + '/' + names[i])) return dir + '/' + names[i];
+    }
+    return '';
+}
+
+/** The python3 on this head unit: the mgu-python tool's own binary, else a system one, else one on PATH. */
+function findPython(name) {
+    if (name && name !== 'python3' && name !== 'python') return canExec(name) ? name : '';
+    let i, p;
+    for (i = 0; i < PYTHON.length; i++) if (canExec(PYTHON[i])) return PYTHON[i];
+    let dirs = [];
+    try { dirs = fs.readdirSync('/var/opt'); } catch (_) { dirs = []; }
+    for (i = 0; i < dirs.length; i++) {
+        if (dirs[i] === 'mgu-python') continue;                                 // already tried above
+        p = pythonIn('/var/opt/' + dirs[i] + '/current/bin');
+        if (p) return p;
+    }
+    const path = (process.env.PATH || '').split(':');
+    for (i = 0; i < path.length; i++) {
+        if (!path[i]) continue;
+        p = pythonIn(path[i]);
+        if (p) return p;
+    }
+    return '';
+}
 
 /** SmartX playback channels present in /dev/shm: [{ file, name, rate }]. */
 function channels(dir) {
@@ -73,7 +134,7 @@ class RingMixPlayer {
         this.tool = o.tool || TOOL;
         this.dir = o.dir || SHM;
         this.preferred = o.channel || '';
-        this.findPython = o.findPython || (() => 'python3');
+        this.findPython = o.findPython || findPython;
         this.spawn = o.spawn || cp.spawn;
         this.exists = o.exists || ((f) => { try { fs.accessSync(f, fs.constants.R_OK); return true; } catch (_) { return false; } });
         this.log = o.log || console;
@@ -92,7 +153,7 @@ class RingMixPlayer {
         const c = pickChannel(this.dir, this.preferred);
         const lines = [
             'Mix tool: ' + (this.exists(this.tool) ? this.tool : 'NOT installed (mgu-sound-mix)'),
-            'Python: ' + (this.findPython('python3') || 'not found'),
+            'Python: ' + (this.findPython('python3') || 'not found - install mgu-python in MGU Store'),
             'Streams in /dev/shm: ' + (all.length ? all.map((x) => x.name + ' ' + (x.rate || '?') + ' Hz').join(', ') : 'none'),
             'Music stream: ' + (c ? c.name + ' ' + c.rate + ' Hz' : 'no 24 kHz stream - start CarPlay music'),
         ];
@@ -147,7 +208,7 @@ class RingMixPlayer {
         if (!c) { this.state('error', this.reason()); return false; }
         if (!this.exists(this.tool)) { this.state('error', this.reason()); return false; }
         const python = this.findPython('python3');
-        if (!python) { this.state('error', 'python3 not found'); return false; }
+        if (!python) { this.state('error', 'python3 not found: install mgu-python in MGU Store'); return false; }
         let child;
         try {
             child = this.spawn(python, [this.tool, 'mix', c.name, String(RATE)], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -220,4 +281,4 @@ class RingMixPlayer {
     }
 }
 
-module.exports = { RingMixPlayer, TOOL, SHM, RATE, channels, pickChannel, downsample };
+module.exports = { RingMixPlayer, TOOL, SHM, RATE, PYTHON, PYTHON_NAMES, channels, pickChannel, downsample, findPython, pythonIn, canExec };
