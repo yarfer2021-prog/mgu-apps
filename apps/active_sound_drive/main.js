@@ -95,7 +95,8 @@ mgu.run({
         // head-unit output only where a player exists; otherwise the phone is the output, whatever is stored
         let huBackend = null;
         // overlay needs only BMW's player; the PCM route needs the helper tool; 'carplay' needs the mixer tool
-        // and a running 24 kHz music stream. Whatever is not possible falls back instead of going silent.
+        // and a CarPlay/Android Auto music stream that is actually playing. Whatever is not possible falls
+        // back to the phone instead of going silent (the BMW overlay channel is muted while CarPlay plays).
         const output = () => {
             if (APP_CHANNELS.indexOf(cfg.output) >= 0) return ctx.signals ? cfg.output : 'phone';
             if (cfg.output === 'phone') return 'phone';

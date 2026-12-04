@@ -28,9 +28,12 @@ the app, only while sound is on.
   making noise. Before the first use, the app shows the channel it found (Setup page) and the reason
   it cannot mix.
 - `/dev/shm/smartx_*` is usually writable, but not guaranteed: if the app may not open it, the
-  output reports a permission error and falls back to the BMW overlay channel.
-- Only 24 kHz music channels are supported (CarPlay). A 48 kHz channel is refused rather than
-  pitch-shifted.
+  output names the permission error and retries every 5 s. There is no fallback to the BMW overlay
+  channel: under CarPlay the car closes that channel.
+- The music plays from the **48 kHz** ring (`CarPlayMain_CF_48_STEREO`, `AndroidAutoMedia_CF_48_STEREO`);
+  our PCM goes in at 24 kHz and the tool upsamples it (`mix <Channel> 24000`). Only CarPlay / Android
+  Auto music streams are ever touched — never a sink or a phone channel — and if none is found the
+  output says so instead of writing somewhere else.
 - Mixing into another process's buffer is a hack, not a supported BMW interface. Worst case it is
   audible as crackle, or the music stream restarts. Nothing is written to the car's coding.
 - Unverified on a G05: the code was proven by its author on a G21 (iDrive 7). Treat the first run as

@@ -38,6 +38,9 @@ const RATE = 24000;          // the PCM we send is 24 kHz stereo; the mixer upsa
 const MUSIC_RING = 48000;    // the ring CarPlay and Android Auto actually play music through is 48 kHz
 // Names the car uses for that music channel (TomWrks Sound mixes into exactly these).
 const MUSIC_NAMES = ['CarPlayMain_CF_48_STEREO', 'AndroidAutoMedia_CF_48_STEREO', 'CarPlayMusic_CF_48_STEREO'];
+// Only music streams may be touched: writing into an unrelated channel (a sink, a phone stream) is
+// exactly what must not happen, so there is deliberately no "any 48 kHz" fallback.
+const MUSIC_RE = /carplay|android.?auto|music/i;
 const TICK_MS = 10;
 const LEAD_MS = 100;         // ahead of the clock, like a small audio buffer
 const RING = /^smartx_(.+)_p_ringbuffer$/;
@@ -117,13 +120,10 @@ function pickChannel(dir, preferred) {
     }
     let i, hit;
     for (i = 0; i < MUSIC_NAMES.length; i++) { hit = byName(MUSIC_NAMES[i]); if (hit) return hit; }
-    hit = first((c) => c.rate === MUSIC_RING && /carplay|android.?auto|music/i.test(c.name));
+    hit = first((c) => c.rate === MUSIC_RING && MUSIC_RE.test(c.name));
     if (hit) return hit;
-    hit = first((c) => c.rate === MUSIC_RING);
-    if (hit) return hit;
-    hit = first((c) => c.rate === RATE && /carplay|android.?auto/i.test(c.name));   // other firmware
-    if (hit) return hit;
-    return first((c) => c.rate === RATE);
+    // other firmware: a 24 kHz music stream, if that is all the car offers
+    return first((c) => c.rate === RATE && MUSIC_RE.test(c.name));
 }
 
 /** 48 kHz -> 24 kHz, S16LE stereo: average two frames (two poles of the same decimation). */
@@ -195,7 +195,7 @@ class RingMixPlayer {
         }, 1500);
     }
 
-    /** Is the mixer available: the tool installed and a 24 kHz SmartX music channel present? */
+    /** Is the mixer available: the tool installed and a CarPlay/Android Auto music stream present? */
     available() {
         return this.exists(this.tool) && !!pickChannel(this.dir, this.preferred);
     }
@@ -204,9 +204,9 @@ class RingMixPlayer {
     reason() {
         if (!this.exists(this.tool)) return 'Install the tool Sound Mix (mgu-sound-mix) in MGU Store';
         const all = channels(this.dir);
-        if (!all.length) return 'No SmartX music stream in /dev/shm (is CarPlay playing music?)';
+        if (!all.length) return 'No CarPlay/Android Auto music stream in /dev/shm (is music playing over CarPlay?)';
         const c = pickChannel(this.dir, this.preferred);
-        if (!c) return 'The streams (' + all.map((x) => x.name).join(', ') + ') have no rate the mixer can read';
+        if (!c) return 'No CarPlay/Android Auto music stream to mix into - start music over CarPlay' + (all.length ? ' (streams: ' + all.map((x) => x.name).join(', ') + ')' : ' (nothing in /dev/shm)');
         return 'Ready to mix into ' + c.name + ' (' + c.rate + ' Hz)';
     }
 
