@@ -1,0 +1,46 @@
+name: apply-active-sound-drive
+
+# Runs once, when active-sound-drive.zip is pushed into the fork.
+# It unpacks the app and the mixer tool and adds both entries to mgu-repo.json,
+# then removes the zip. Nothing else in the repository is touched.
+on:
+  push:
+    paths:
+      - 'active-sound-drive.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack
+        run: |
+          test -f active-sound-drive.zip || { echo "active-sound-drive.zip is missing in the repository root"; exit 1; }
+          unzip -o active-sound-drive.zip -d .
+          rm active-sound-drive.zip
+
+      - name: Add the MGU Store catalog entries
+        run: |
+          python3 - <<'PY'
+          import json
+          snip = json.load(open('mgu-repo.snippet.json'))['components']
+          ids = {c['id'] for c in snip}
+          repo = json.load(open('mgu-repo.json'))
+          repo['components'] = [c for c in repo['components'] if c['id'] not in ids] + snip
+          json.dump(repo, open('mgu-repo.json', 'w'), indent=2)
+          open('mgu-repo.json', 'a').write('\n')
+          print('catalog entries:', ', '.join(sorted(ids)))
+          PY
+
+      - name: Commit
+        run: |
+          git config user.name "active-sound-drive"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "Add Active Sound Drive 0.6.2 (drive modes, head-unit output, CarPlay mix)" || echo "nothing to commit"
+          git push
