@@ -449,6 +449,37 @@
         "sdk": "oap-sdk",
         "output": "dist/{id}@{version}.tgz"
       }
+    },
+    {
+      "id": "mgu-sound-mix",
+      "kind": "tool",
+      "version": "0.1.0",
+      "title": "Sound Mix (over CarPlay)",
+      "path": "native/sound-mix"
+    },
+    {
+      "id": "active_sound_drive",
+      "kind": "app",
+      "title": "Active Sound Drive",
+      "version": "0.6.2",
+      "path": "apps/active_sound_drive",
+      "icon": "icon.png",
+      "mguHmi": [
+        "ID7"
+      ],
+      "build": {
+        "python": "tools/build_store_app.py",
+        "args": [
+          "{id}"
+        ],
+        "sdk": "oap-sdk",
+        "output": "dist/{id}@{version}.tgz"
+      },
+      "requires": {
+        "mgu-sound-net": "0.1.0",
+        "mgu-sound-pcm": "0.1.0",
+        "mgu-sound-mix": "0.1.0"
+      }
     }
   ]
 }
