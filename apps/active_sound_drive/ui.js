@@ -178,7 +178,28 @@ function makeUi(G) {
         label(cv, note, EDGE + 640, y, 18, t.dim, 640);
         G.button(cv, t, W - EDGE - 230, y - 33, 210, 46, text, run, Object.assign({ key }, opts || {}));
     }
+    /* Test result: the full report on one card, because a row truncates it and a photo of the
+       screen is how this gets diagnosed without a terminal on the head unit. */
+    function drawTestResult(cv, t, vm, a, ht) {
+        card(cv, EDGE, TOP, W - 2 * EDGE, FOOT_Y + FOOT_H - TOP);
+        label(cv, 'HEAD UNIT AND CARPLAY MIX TEST', EDGE + 28, TOP + 36, 16, t.dim, W - 2 * EDGE - 56, { font: 'bold', spacing: 2 });
+        const maxW = W - 2 * EDGE - 56, lines = [];
+        ht.lines.forEach((ln) => {
+            let cur = '';
+            String(ln).split(' ').forEach((w) => {
+                const next = cur ? cur + ' ' + w : w;
+                if (cur && cv.textWidth(ascii(next), 21, LIT) > maxW) { lines.push(cur); cur = '    ' + w; } else cur = next;
+            });
+            lines.push(cur);
+        });
+        const shown = lines.slice(0, 13);
+        shown.forEach((ln, i) => label(cv, ln, EDGE + 28, TOP + 76 + i * 25, 21, /^--- /.test(ln) ? t.accent2 || t.text : i === 0 ? t.text : t.dim, maxW));
+        if (lines.length > shown.length) label(cv, '... ' + (lines.length - shown.length) + ' more lines in the log', EDGE + 28, TOP + 76 + shown.length * 25, 19, t.dim, maxW);
+        G.button(cv, t, W - EDGE - 210, FOOT_Y - 8, 182, 46, 'Close', a.huClose, { key: 'S_HUC' });
+    }
     function drawSetup(cv, t, vm, a) {
+        const ht = vm.huTest || {};
+        if (ht.lines && ht.lines.length) { drawTestResult(cv, t, vm, a, ht); return; }
         card(cv, EDGE, TOP, W - 2 * EDGE, FOOT_Y + FOOT_H - TOP);
         const c = vm.cfg, OUT = { phone: 'Phone', overlay: 'Head unit overlay (test)', interrupt: 'Head unit interrupt (test)', car: 'Head unit (PCM)', carplay: 'Over CarPlay (mix)', both: 'Phone + head unit' };
         const R = (i) => TOP + 46 + i * 58;
@@ -188,30 +209,16 @@ function makeUi(G) {
             (vm.output || c.output) === 'overlay' ? 'BMW overlay channel - silent while CarPlay plays music' :
             (vm.output || c.output) === 'interrupt' ? 'BMW announcement channel - test over CarPlay, may lower the music' :
             (vm.output || c.output) === 'carplay' ? 'Engine sound is added into the CarPlay music stream (no own device)' :
-            vm.huAvailable ? 'Head unit via ' + vm.huBackend + ' (only while no music plays there)' : 'Phone, or head unit overlay (test)', 'Change', a.nextOutput, 'S_OUT');
+            vm.huAvailable ? 'Own BMW media source; if the car has none free it uses Over CarPlay' : 'Phone, or head unit overlay (test)', 'Change', a.nextOutput, 'S_OUT');
         setRow(cv, t, R(2), 'Real redline', c.realRedline + ' rpm', 'Your engine\'s top rpm. 318d / diesel: 5000', 'Change', a.nextRedline, 'S_RED');
         setRow(cv, t, R(3), 'Max torque', c.maxTorque + ' Nm', 'Full load at this torque. 318d: 400 Nm', 'Change', a.nextTorque, 'S_TQ');
         setRow(cv, t, R(4), 'Demo drive WAV', vm.exporting ? 'Rendering...' : vm.exportText ? 'Saved' : '30 s, ' + vm.profile.short,
             vm.exportText || 'Writes active-sound-<engine>.wav to the app data folder', 'Export', a.exportWav, 'S_WAV', { busy: vm.exporting });
-        const ht = vm.huTest || {};
-        setRow(cv, t, R(5), 'Head unit test', ht.busy ? 'Checking...' : ht.text ? 'Done' : 'Read only',
-            ht.lines ? 'Result below, also in active-sound-hu-report.json' : ht.text || 'Lists BMW media sources, checks which one Active Sound could use', 'Test', a.huTest, 'S_HUT', { busy: ht.busy });
+        setRow(cv, t, R(5), 'Mix + head unit test', ht.busy ? 'Checking...' : ht.text ? 'Done - tap to reopen' : 'Read only',
+            ht.busy ? 'Starting the mixer for a moment and listing the streams' : 'Shows the CarPlay music stream, the mixer tool and a short test run', 'Test', a.huTest, 'S_HUT', { busy: ht.busy });
         cv.fillRect(EDGE + 28, TOP + 366, W - 2 * EDGE - 56, 1, withAlpha('#ffffff', 0.12));
-        if (ht.lines) {
-            // head unit test result in full, wrapped (source lists can be long)
-            const words = [], maxW = W - 2 * EDGE - 56;
-            ht.lines.forEach((ln) => {
-                let cur = '';
-                String(ln).split(' ').forEach((w) => {
-                    const next = cur ? cur + ' ' + w : w;
-                    if (cur && cv.textWidth(ascii(next), 16, LIT) > maxW) { words.push(cur); cur = '    ' + w; } else cur = next;
-                });
-                words.push(cur);
-            });
-            words.slice(0, 4).forEach((ln, i) => label(cv, ln, EDGE + 28, TOP + 390 + i * 22, 16, i === 0 ? t.text : t.dim, maxW));
-        } else {
-            label(cv, 'Load = torque / max torque. Engine off or no fresh rpm for 5 s: silence. Original synthesized sounds, no recordings.', EDGE + 28, TOP + 396, 17, t.dim, W - 2 * EDGE - 56);
-        }
+        label(cv, 'Load = torque / max torque. Engine off or no fresh rpm for 5 s: silence. Original synthesized sounds, no recordings.', EDGE + 28, TOP + 396, 17, t.dim, W - 2 * EDGE - 56);
+        label(cv, 'Over CarPlay mixes into the music stream; the overlay channel is muted by the car while CarPlay plays.', EDGE + 28, TOP + 424, 17, t.dim, W - 2 * EDGE - 56);
     }
 
     function draw(cv, t, vm, a) {

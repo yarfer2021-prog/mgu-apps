@@ -51,6 +51,7 @@ function loadConfig(dir, log) {
             if (typeof v.followMode === 'boolean') cfg.followMode = v.followMode;
             if (typeof v.predictMs === 'number' && v.predictMs >= 0 && v.predictMs <= 200) cfg.predictMs = v.predictMs;
             if (typeof v.headUnitPreferred === 'boolean') cfg.headUnitPreferred = v.headUnitPreferred;
+            if (typeof v.cpPreferred === 'boolean') cfg.cpPreferred = v.cpPreferred;
             if (M.REAL_REDLINES.indexOf(v.realRedline) >= 0) cfg.realRedline = v.realRedline;
             if (M.MAX_TORQUES.indexOf(v.maxTorque) >= 0) cfg.maxTorque = v.maxTorque;
             if (v.tune && typeof v.tune === 'object') {
@@ -110,7 +111,16 @@ mgu.run({
         const route = ctx.signals ? new HuRoute(ctx.signals, { dataDir: ctx.dataDir }) : null;
         let huTest = { busy: false, text: '' };
         const player = new LivePlayer({ profile: profile(), tune: tuneOf(), route, log, onState: (s) => {
-            if (s.status === 'error') say('Head unit audio: ' + s.detail);
+            if (s.status === 'error') {
+                say('Head unit audio: ' + s.detail);
+                // No free BMW media source of our own (ActiveSoundMedia / GameStationMedia / CarLifeMedia are
+                // often not installed at all) or the front speakers are taken by music: the PCM route can never
+                // open then. The mix path needs no source of its own, so use it instead of staying silent.
+                if (cfg.output === 'car' && mix.available() && /No free BMW media source|Front speakers busy|media sink/i.test(s.detail)) {
+                    cfg.output = 'carplay'; cfg.cpPreferred = true; save();
+                    say('No free BMW media source: mixing into the CarPlay music stream instead');
+                }
+            }
             log.info('head unit audio ' + s.status + (s.detail ? ': ' + s.detail : ''));
             dirty = true;
         } });
@@ -127,6 +137,29 @@ mgu.run({
         if (huBackend && cfg.output === 'phone' && !cfg.headUnitPreferred) {
             cfg.output = 'car'; cfg.headUnitPreferred = true; save();
             say('Head unit output selected (phone no longer needed)');
+        }
+        // Neither the PCM tool nor a phone is wanted: the only path to the speakers left is the CarPlay music
+        // stream. A config written by an older version can still say 'phone', which was silence without a link.
+        if (!huBackend && cfg.output === 'phone' && mix.available() && !cfg.cpPreferred) {
+            cfg.output = 'carplay'; cfg.cpPreferred = true; save();
+            say('Over CarPlay selected: no phone and no head-unit player needed');
+        }
+        // The overlay channel is a test only: the car mutes it while CarPlay plays. With the mixer tool and a
+        // music stream present, mixing into the CarPlay stream is what actually sounds, so switch there once.
+        if (cfg.output === 'overlay' && !cfg.cpPreferred && mix.available()) {
+            cfg.output = 'carplay'; cfg.cpPreferred = true; save();
+            say('Over CarPlay selected: the overlay channel is muted while CarPlay plays');
+        }
+        // Same for the head-unit PCM route: on many cars none of the candidate media sources exists or is free,
+        // and then that route can never open. Read the list once at start and move to the mix path if so.
+        if (cfg.output === 'car' && mix.available() && route) {
+            route.discover(null).then((r) => {
+                if (r.chosen) return;
+                cfg.output = 'carplay'; cfg.cpPreferred = true; save();
+                say('No free BMW media source: mixing into the CarPlay music stream');
+                log.info('Active Sound: no usable head unit source (' + r.candidates.map((c) => c.source +
+                    (c.present ? (c.available ? ' busy' : ' not available') : ' missing')).join(', ') + '), switched to the CarPlay mix');
+            }).catch((e) => log.warn('Active Sound: head unit sources: ' + (e && e.message)));
         }
 
         // ---- driving experience switch: one sound character per mode (FES, read only)
@@ -201,8 +234,8 @@ mgu.run({
             nextOutput: () => {
                 const usable = OUTPUTS.filter((o) => o === 'phone' || o === 'carplay' && mix.available() ||
                     (APP_CHANNELS.indexOf(o) >= 0 ? !!ctx.signals : !!huBackend));
-                cfg.output = usable[(usable.indexOf(output()) + 1) % usable.length]; huRetryAt = 0; ovRetryAt = 0; save();
-                if (cfg.output === 'carplay') say('Over CarPlay: engine sound is mixed into the music stream');
+                cfg.output = usable[(usable.indexOf(output()) + 1) % usable.length]; huRetryAt = 0; ovRetryAt = 0; mxRetryAt = 0; save();
+                if (cfg.output === 'carplay') { cfg.cpPreferred = true; say('Over CarPlay: engine sound is mixed into the music stream'); }
                 if (cfg.output === 'overlay') say('Head unit overlay (test): BMW app channel on top of the media - muted while CarPlay plays');
                 if (cfg.output === 'interrupt') say('Head unit interrupt (test): BMW announcement channel - may lower the music');
             },
@@ -214,8 +247,24 @@ mgu.run({
             },
             huTest: () => {
                 if (huTest.busy) return;
-                if (!route) { huTest.text = 'No AudioManager access in this runtime'; return; }
                 huTest = { busy: true, text: '', lines: null }; dirty = true;
+                const lines = [];
+                const finish = () => { huTest.busy = false; huTest.lines = lines; dirty = true; };
+                // over CarPlay: the mixer tool, the streams the car exposes and a short real run
+                const mixPart = () => {
+                    lines.push('--- Over CarPlay (mix) ---');
+                    mix.diag().forEach((l) => lines.push(l));
+                    mix.probe((r) => {
+                        lines.push(r.ok ? 'Test run: fed ' + r.written + ' frames into ' + (r.channel || 'the stream')
+                            : 'Test run failed: ' + (r.detail || 'unknown'));
+                        finish();
+                    });
+                };
+                if (!route) {
+                    lines.push('Head unit: no AudioManager access in this runtime');
+                    mixPart();
+                    return;
+                }
                 const canProbe = !!huBackend && huBackend.route;
                 route.discover(canProbe ? (d) => player.probe(d) : null).then((r) => {
                     const file = path.join(ctx.dataDir, 'active-sound-hu-report.json');
@@ -224,16 +273,17 @@ mgu.run({
                     huTest.text = (r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + ' (' + cand + ')' +
                         (r.frontInUse.length ? '; front speakers used by ' + r.frontInUse.join(', ') : '') + (canProbe ? '' : '; mgu-sound-pcm not installed');
                     // full result on the page (the row text is cut off): candidates, front sink, every source
-                    huTest.lines = [
-                        (r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + '  -  ' + cand + (canProbe ? '' : '  -  PCM Output tool not installed'),
-                        'Front speakers: ' + (r.frontSink ? (r.frontInUse.length ? 'used by ' + r.frontInUse.join(', ') : 'free') : 'MediaSink_Front not found'),
-                        'Available sources (' + r.sources.filter((x) => x.available).length + '/' + r.sources.length + '): ' +
-                            r.sources.filter((x) => x.available).map((x) => x.name).join(', '),
-                        'Unavailable: ' + (r.sources.filter((x) => !x.available).map((x) => x.name).join(', ') || '-'),
-                    ];
+                    lines.push('--- Head unit sources ---');
+                    lines.push((r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + '  -  ' + cand + (canProbe ? '' : '  -  PCM Output tool not installed'));
+                    lines.push('Front speakers: ' + (r.frontSink ? (r.frontInUse.length ? 'used by ' + r.frontInUse.join(', ') : 'free') : 'MediaSink_Front not found'));
+                    lines.push('Available (' + r.sources.filter((x) => x.available).length + '/' + r.sources.length + '): ' +
+                        r.sources.filter((x) => x.available).map((x) => x.name).join(', '));
+                    lines.push('Unavailable: ' + (r.sources.filter((x) => !x.available).map((x) => x.name).join(', ') || '-'));
                     log.info('hu test: ' + huTest.text + ' - ' + r.sources.length + ' sources, report ' + file);
-                }, (e) => { huTest.text = 'Test failed: ' + (e.message || e); }).then(() => { huTest.busy = false; dirty = true; });
+                    mixPart();
+                }, (e) => { lines.push('Head unit test failed: ' + (e.message || e)); mixPart(); });
             },
+            huClose: () => { huTest = { busy: false, text: '' }; dirty = true; },
             nextRedline: () => { cfg.realRedline = M.nextIn(M.REAL_REDLINES, cfg.realRedline, 1); save(); },
             nextTorque: () => { cfg.maxTorque = M.nextIn(M.MAX_TORQUES, cfg.maxTorque, 1); save(); },
             exportWav: () => {
@@ -318,12 +368,9 @@ mgu.run({
             // over CarPlay: no own device, the engine sound goes into the music stream SmartX reads next
             if (output() === 'carplay') {
                 if (on && !d.demo) {
-                    if (!mix.playing() && now >= mxRetryAt) { mxRetryAt = now + 3000; mix.start(); }
-                    // only a real refusal falls back once; "no music stream yet" keeps waiting
-                    if (mix.status === 'error' && cfg.cpFallback !== false && !/No SmartX music stream/.test(mix.detail)) {
-                        cfg.output = 'overlay'; cfg.cpFallback = false; save();
-                        say('Mix not possible: ' + mix.detail + ' - using the BMW overlay channel');
-                    }
+                    // a refusal is retried, never replaced by the overlay channel: the car mutes that one
+                    // while CarPlay plays, so switching to it looked exactly like "no sound at all"
+                    if (!mix.playing() && now >= mxRetryAt) { mxRetryAt = now + (mix.status === 'error' ? 5000 : 3000); mix.start(); }
                 } else if (mix.playing()) mix.stop();
             } else if (mix.playing()) mix.stop();
             if (wantsHu() && on && !d.demo) {
@@ -358,19 +405,21 @@ mgu.run({
                     : overlay.detail || (sounding() ? 'Starting' : 'Waiting for sound on and engine'),
                     state: overlay.status === 'error' ? 'bad' : overlay.playing() && st.served > 0 ? 'ok' : 'warn' });
             }
-            r.push({ name: 'Phone', value: output() !== 'phone' && output() !== 'both' ? 'Not used (output: ' + output() + ')' : ph ? 'Connected - sound plays on the phone' : 'Not linked - see PHONE',
+            r.push({ name: 'Phone', value: output() !== 'phone' && output() !== 'both' ? 'Not used (output: ' + output() + ')' : ph ? 'Connected - sound plays on the phone' :
+                    (mix.available() ? 'Not linked - see PHONE' : 'Not linked - install Sound Mix, or see PHONE'),
                 state: output() === 'car' ? 'off' : ph ? 'ok' : 'warn' });
             const ps = player.stats;
             const diag = player.playing() && ps
                 ? '  -  lead ' + player.lead() + ' ms' + (ps.bufferFrames ? ', buffer ' + Math.round(ps.bufferFrames / 48) + ' ms' : '') +
                   ', underruns ' + (ps.underruns || 0) + ', dropped ' + (ps.droppedFrames || 0)
                 : '';
-            if (output() === 'carplay') {
+            if (output() === 'carplay' || mix.status === 'error') {
                 r.push({ name: 'Over CarPlay', value: mix.playing()
                     ? 'Mixing into ' + (mix.channel ? mix.channel.name : 'the music stream') + '  -  late ' + mix.stats.late + ', fills ' + mix.stats.underruns
-                    : mix.reason(),
+                    : (mix.lastError ? 'Failed: ' + mix.lastError : mix.reason()),
                     state: mix.status === 'error' ? 'bad' : mix.playing() ? 'ok' : 'warn' });
-            } else {
+            }
+            if (output() !== 'carplay') {
                 r.push({ name: 'Head unit audio', value: !huBackend ? 'Install tool Active Sound PCM Output (no phone then)' : !wantsHu() ? 'Not used (output: ' + output() + ')' :
                     player.playing() ? 'Playing via ' + huBackend.name + diag : player.detail || 'Ready (' + huBackend.name + ')',
                     state: !wantsHu() ? 'off' : player.status === 'error' ? 'bad' : player.playing() ? 'ok' : 'warn' });

@@ -81,8 +81,40 @@ class RingMixPlayer {
         this.run = null;
         this.status = 'off';
         this.detail = '';
+        this.lastError = '';       // kept until the next successful start: the Setup test and the row show it
         this.channel = null;
         this.stats = { written: 0, underruns: 0, late: 0, progress: 0 };
+    }
+
+    /** Everything the Setup test can say about this path, one line each. */
+    diag() {
+        const all = channels(this.dir);
+        const c = pickChannel(this.dir, this.preferred);
+        const lines = [
+            'Mix tool: ' + (this.exists(this.tool) ? this.tool : 'NOT installed (mgu-sound-mix)'),
+            'Python: ' + (this.findPython('python3') || 'not found'),
+            'Streams in /dev/shm: ' + (all.length ? all.map((x) => x.name + ' ' + (x.rate || '?') + ' Hz').join(', ') : 'none'),
+            'Music stream: ' + (c ? c.name + ' ' + c.rate + ' Hz' : 'no 24 kHz stream - start CarPlay music'),
+        ];
+        if (this.lastError) lines.push('Last error: ' + this.lastError);
+        return lines;
+    }
+
+    /** Start the mixer for a moment and report what happened (Setup test). */
+    probe(cb) {
+        const self = this;
+        if (this.playing()) this.stop();
+        if (!this.available()) { cb({ ok: false, detail: this.reason(), written: 0 }); return; }
+        this.lastError = '';
+        if (!this.start()) { cb({ ok: false, detail: this.detail, written: 0 }); return; }
+        const ch = this.channel;
+        setTimeout(function () {
+            const written = self.stats.written;
+            const status = self.status;
+            const detail = self.detail;
+            self.stop();
+            cb({ ok: status !== 'error' && written > 0, written: written, detail: detail, channel: ch ? ch.name : '' });
+        }, 1500);
     }
 
     /** Is the mixer available: the tool installed and a 24 kHz SmartX music channel present? */
@@ -103,6 +135,7 @@ class RingMixPlayer {
     state(status, detail) {
         this.status = status;
         this.detail = detail || '';
+        if (status === 'error' && this.detail) this.lastError = this.detail;
         this.onState({ status: status, detail: this.detail });
     }
 
@@ -148,6 +181,7 @@ class RingMixPlayer {
             if (this.run !== run) return;
             this.fail(run, 'mixer stopped (code ' + code + ')' + (err ? ': ' + err.trim().split('\n').pop().slice(0, 160) : ''));
         });
+        this.lastError = '';
         this.state('playing', 'Mixing into ' + c.name);
         run.timer = setInterval(() => this.pump(run, c.rate), TICK_MS);
         this.pump(run, c.rate);
