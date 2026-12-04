@@ -146,9 +146,9 @@ mgu.run({
         }
         // The overlay channel is a test only: the car mutes it while CarPlay plays. With the mixer tool and a
         // music stream present, mixing into the CarPlay stream is what actually sounds, so switch there once.
-        if (cfg.output === 'overlay' && !cfg.cpPreferred && mix.available()) {
+        if ((cfg.output === 'overlay' || cfg.output === 'interrupt') && !cfg.cpPreferred && mix.available()) {
             cfg.output = 'carplay'; cfg.cpPreferred = true; save();
-            say('Over CarPlay selected: the overlay channel is muted while CarPlay plays');
+            say('Over CarPlay selected: the BMW test channels are muted while CarPlay plays');
         }
         // Same for the head-unit PCM route: on many cars none of the candidate media sources exists or is free,
         // and then that route can never open. Read the list once at start and move to the mix path if so.
@@ -198,8 +198,15 @@ mgu.run({
             onState: (s) => {
             if (s.status === 'error') {
                 say((name === 'overlay' ? 'Overlay: ' : 'Interrupt: ') + s.detail);
-                // the player refused every input: do not hammer it every 15 s
-                if (/did not play|not accepted|Test clip/.test(s.detail)) ovRetryAt = Date.now() + 5 * 60000;
+                // The car can also end the channel itself (it does while CarPlay plays: "Overlay connection was
+                // ended by the car"). Then this test route is dead for good - the mix path is the only one left.
+                if (cfg.output === name && mix.available() && !cfg.cpPreferred) {
+                    cfg.output = 'carplay'; cfg.cpPreferred = true; save();
+                    say('Over CarPlay selected: the car ended the ' + name + ' channel');
+                } else if (/did not play|not accepted|Test clip|ended by the car/.test(s.detail)) {
+                    // the player refused every input: do not hammer it every 15 s
+                    ovRetryAt = Date.now() + 5 * 60000;
+                }
             }
             log.info(name + ' ' + s.status + (s.detail ? ': ' + s.detail : ''));
             dirty = true;
