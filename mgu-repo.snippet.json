@@ -12,7 +12,7 @@
       "id": "active_sound_drive",
       "kind": "app",
       "title": "Active Sound Drive",
-      "version": "0.6.5",
+      "version": "0.6.7",
       "path": "apps/active_sound_drive",
       "icon": "icon.png",
       "mguHmi": [

@@ -255,40 +255,49 @@ mgu.run({
             huTest: () => {
                 if (huTest.busy) return;
                 huTest = { busy: true, text: '', lines: null }; dirty = true;
-                const lines = [];
-                const finish = () => { huTest.busy = false; huTest.lines = lines; dirty = true; };
-                // over CarPlay: the mixer tool, the streams the car exposes and a short real run
+                // Over CarPlay comes first: the card only has room for the first lines, and this is the part that fails.
+                const mixLines = [], huLines = [];
+                let pending = 2;
+                const finish = () => {
+                    if (--pending > 0) return;
+                    huTest.lines = mixLines.concat(huLines); huTest.busy = false; dirty = true;
+                };
                 const mixPart = () => {
-                    lines.push('--- Over CarPlay (mix) ---');
-                    mix.diag().forEach((l) => lines.push(l));
+                    mixLines.push('--- Over CarPlay (mix) ---');
+                    mix.diag().forEach((l) => mixLines.push(l));
                     mix.probe((r) => {
-                        lines.push(r.ok ? 'Test run: fed ' + r.written + ' frames into ' + (r.channel || 'the stream')
+                        mixLines.push(r.ok ? 'Test run: fed ' + r.written + ' frames into ' + (r.channel || 'the stream')
                             : 'Test run failed: ' + (r.detail || 'unknown'));
+                        if (!r.accepted && r.ok) mixLines.push('Note: the mixer did not confirm the stream (no "mischt in" line)');
                         finish();
                     });
                 };
-                if (!route) {
-                    lines.push('Head unit: no AudioManager access in this runtime');
-                    mixPart();
-                    return;
-                }
-                const canProbe = !!huBackend && huBackend.route;
-                route.discover(canProbe ? (d) => player.probe(d) : null).then((r) => {
+                const huPart = (r) => {
                     const file = path.join(ctx.dataDir, 'active-sound-hu-report.json');
                     try { fs.writeFileSync(file, JSON.stringify(r, null, 1)); } catch (e) { log.warn('hu report: ' + e.message); }
                     const cand = r.candidates.map((c) => c.source + (c.present ? (c.available ? (c.endpoint ? (c.endpoint === 'ok' ? ' ok' : ' endpoint failed') : ' free') : ' unavailable') : ' missing')).join(', ');
                     huTest.text = (r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + ' (' + cand + ')' +
                         (r.frontInUse.length ? '; front speakers used by ' + r.frontInUse.join(', ') : '') + (canProbe ? '' : '; mgu-sound-pcm not installed');
                     // full result on the page (the row text is cut off): candidates, front sink, every source
-                    lines.push('--- Head unit sources ---');
-                    lines.push((r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + '  -  ' + cand + (canProbe ? '' : '  -  PCM Output tool not installed'));
-                    lines.push('Front speakers: ' + (r.frontSink ? (r.frontInUse.length ? 'used by ' + r.frontInUse.join(', ') : 'free') : 'MediaSink_Front not found'));
-                    lines.push('Available (' + r.sources.filter((x) => x.available).length + '/' + r.sources.length + '): ' +
+                    huLines.push('--- Head unit sources ---');
+                    huLines.push((r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + '  -  ' + cand + (canProbe ? '' : '  -  PCM Output tool not installed'));
+                    huLines.push('Front speakers: ' + (r.frontSink ? (r.frontInUse.length ? 'used by ' + r.frontInUse.join(', ') : 'free') : 'MediaSink_Front not found'));
+                    huLines.push('Available (' + r.sources.filter((x) => x.available).length + '/' + r.sources.length + '): ' +
                         r.sources.filter((x) => x.available).map((x) => x.name).join(', '));
-                    lines.push('Unavailable: ' + (r.sources.filter((x) => !x.available).map((x) => x.name).join(', ') || '-'));
+                    huLines.push('Unavailable: ' + (r.sources.filter((x) => !x.available).map((x) => x.name).join(', ') || '-'));
                     log.info('hu test: ' + huTest.text + ' - ' + r.sources.length + ' sources, report ' + file);
+                    finish();
+                };
+                if (!route) {
+                    huLines.push('Head unit: no AudioManager access in this runtime');
+                    finish();
                     mixPart();
-                }, (e) => { lines.push('Head unit test failed: ' + (e.message || e)); mixPart(); });
+                    return;
+                }
+                const canProbe = !!huBackend && huBackend.route;
+                mixPart();
+                route.discover(canProbe ? (d) => player.probe(d) : null).then(huPart,
+                    (e) => { huLines.push('Head unit test failed: ' + (e.message || e)); finish(); });
             },
             huClose: () => { huTest = { busy: false, text: '' }; dirty = true; },
             nextRedline: () => { cfg.realRedline = M.nextIn(M.REAL_REDLINES, cfg.realRedline, 1); save(); },

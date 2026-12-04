@@ -34,7 +34,10 @@ const PYTHON_NAMES = ['python3', 'python', 'python3.12', 'python3.11', 'python3.
 const PYTHON_DIRS = ['/var/opt/mgu-python/current/bin', '/usr/bin', '/usr/local/bin', '/bin'];
 PYTHON_DIRS.forEach((d) => { if (PYTHON.indexOf(d + '/python3') < 0) PYTHON.push(d + '/python3'); });
 const SHM = '/dev/shm';
-const RATE = 24000;          // the mixer takes 4-byte stereo frames at 24 kHz (CarPlay music channels)
+const RATE = 24000;          // the PCM we send is 24 kHz stereo; the mixer upsamples it into the music ring
+const MUSIC_RING = 48000;    // the ring CarPlay and Android Auto actually play music through is 48 kHz
+// Names the car uses for that music channel (TomWrks Sound mixes into exactly these).
+const MUSIC_NAMES = ['CarPlayMain_CF_48_STEREO', 'AndroidAutoMedia_CF_48_STEREO', 'CarPlayMusic_CF_48_STEREO'];
 const TICK_MS = 10;
 const LEAD_MS = 100;         // ahead of the clock, like a small audio buffer
 const RING = /^smartx_(.+)_p_ringbuffer$/;
@@ -99,17 +102,28 @@ function channels(dir) {
     return out;
 }
 
-/** The music stream to mix into: CarPlay first (that is what the car plays), else the first 24 kHz channel. */
+/**
+ * The music stream to mix into. The engine sound has to land in the ring the car plays the music from,
+ * and that one is 48 kHz: the 24 kHz CarPlay channels are converter sources, not the music. The mixer
+ * itself takes 24 kHz PCM on stdin and upsamples it into the 48 kHz ring.
+ */
 function pickChannel(dir, preferred) {
     const all = channels(dir);
+    const byName = (n) => all.filter((c) => c.name === n)[0];
+    const first = (test) => all.filter(test)[0] || null;
     if (preferred) {
-        const hit = all.filter((c) => c.name === preferred)[0];
+        const hit = byName(preferred);
         if (hit) return hit;
     }
-    const carplay = all.filter((c) => /carplay/i.test(c.name) && c.rate === RATE);
-    if (carplay.length) return carplay[0];
-    const any24 = all.filter((c) => c.rate === RATE);
-    return any24.length ? any24[0] : null;
+    let i, hit;
+    for (i = 0; i < MUSIC_NAMES.length; i++) { hit = byName(MUSIC_NAMES[i]); if (hit) return hit; }
+    hit = first((c) => c.rate === MUSIC_RING && /carplay|android.?auto|music/i.test(c.name));
+    if (hit) return hit;
+    hit = first((c) => c.rate === MUSIC_RING);
+    if (hit) return hit;
+    hit = first((c) => c.rate === RATE && /carplay|android.?auto/i.test(c.name));   // other firmware
+    if (hit) return hit;
+    return first((c) => c.rate === RATE);
 }
 
 /** 48 kHz -> 24 kHz, S16LE stereo: average two frames (two poles of the same decimation). */
@@ -143,6 +157,7 @@ class RingMixPlayer {
         this.status = 'off';
         this.detail = '';
         this.lastError = '';       // kept until the next successful start: the Setup test and the row show it
+        this.lastAccepted = false; // the mixer printed that it took the ring
         this.channel = null;
         this.stats = { written: 0, underruns: 0, late: 0, progress: 0 };
     }
@@ -155,7 +170,7 @@ class RingMixPlayer {
             'Mix tool: ' + (this.exists(this.tool) ? this.tool : 'NOT installed (mgu-sound-mix)'),
             'Python: ' + (this.findPython('python3') || 'not found - install mgu-python in MGU Store'),
             'Streams in /dev/shm: ' + (all.length ? all.map((x) => x.name + ' ' + (x.rate || '?') + ' Hz').join(', ') : 'none'),
-            'Music stream: ' + (c ? c.name + ' ' + c.rate + ' Hz' : 'no 24 kHz stream - start CarPlay music'),
+            'Music stream: ' + (c ? c.name + ' ' + c.rate + ' Hz (engine sound is mixed in, not a device)' : 'no CarPlay music stream - start music over CarPlay'),
         ];
         if (this.lastError) lines.push('Last error: ' + this.lastError);
         return lines;
@@ -173,8 +188,10 @@ class RingMixPlayer {
             const written = self.stats.written;
             const status = self.status;
             const detail = self.detail;
+            const accepted = self.lastAccepted;
             self.stop();
-            cb({ ok: status !== 'error' && written > 0, written: written, detail: detail, channel: ch ? ch.name : '' });
+            cb({ ok: status !== 'error' && written > 0, written: written, detail: detail, channel: ch ? ch.name : '',
+                accepted: accepted });
         }, 1500);
     }
 
@@ -189,8 +206,8 @@ class RingMixPlayer {
         const all = channels(this.dir);
         if (!all.length) return 'No SmartX music stream in /dev/shm (is CarPlay playing music?)';
         const c = pickChannel(this.dir, this.preferred);
-        if (!c) return 'Only 48 kHz streams (' + all.map((x) => x.name).join(', ') + '): the mixer needs a 24 kHz CarPlay stream';
-        return 'Ready to mix into ' + c.name;
+        if (!c) return 'The streams (' + all.map((x) => x.name).join(', ') + ') have no rate the mixer can read';
+        return 'Ready to mix into ' + c.name + ' (' + c.rate + ' Hz)';
     }
 
     state(status, detail) {
@@ -204,16 +221,21 @@ class RingMixPlayer {
 
     start() {
         if (this.run) return true;
+        this.lastAccepted = false;
         const c = pickChannel(this.dir, this.preferred);
         if (!c) { this.state('error', this.reason()); return false; }
         if (!this.exists(this.tool)) { this.state('error', this.reason()); return false; }
         const python = this.findPython('python3');
         if (!python) { this.state('error', 'python3 not found: install mgu-python in MGU Store'); return false; }
+        // The mixer writes into the ring the car owns: if this process may not open it read/write, python dies
+        // instantly and every write to it is an EPIPE. Say that instead of showing the broken pipe.
+        try { fs.accessSync(c.file, fs.constants.R_OK | fs.constants.W_OK); }
+        catch (e) { this.state('error', 'Music stream not writable: ' + path.basename(c.file) + ' (' + (e.code || e.message) + ')'); return false; }
         let child;
         try {
             child = this.spawn(python, [this.tool, 'mix', c.name, String(RATE)], { stdio: ['pipe', 'pipe', 'pipe'] });
         } catch (e) { this.state('error', 'mixer did not start: ' + e.message); return false; }
-        const run = { child: child, t0: Date.now(), produced: 0, timer: null, error: '' };
+        const run = { child: child, t0: Date.now(), produced: 0, timer: null, error: '', said: '', accepted: false };
         this.run = run;
         this.channel = c;
         this.stats = { written: 0, underruns: 0, late: 0, progress: 0 };
@@ -223,9 +245,11 @@ class RingMixPlayer {
             let k;
             while ((k = err.indexOf('\n')) >= 0) {
                 const line = err.slice(0, k); err = err.slice(k + 1);
+                if (!line.trim()) continue;
                 if (/underrun!!! \(Musik/.test(line)) this.stats.late++;
                 else if (/underrun!!!/.test(line)) this.stats.underruns++;
-                if (/Musikstrom|Kanal|Rate|Traceback|Error/.test(line)) this.log.warn('[Active Sound] mix: ' + line.trim());
+                else { run.said = line.trim(); run.accepted = run.accepted || /mischt in/.test(line); }
+                this.log.warn('[Active Sound] mix: ' + line.trim().slice(0, 200));
             }
             if (err.length > 2000) err = '';
         });
@@ -242,10 +266,18 @@ class RingMixPlayer {
             if (this.run !== run) return;
             this.fail(run, 'mixer stopped (code ' + code + ')' + (err ? ': ' + err.trim().split('\n').pop().slice(0, 160) : ''));
         });
+        child.on('exit', (code, sig) => { if (!run.said) run.said = 'mixer exited (' + (sig || ('code ' + code)) + ') without a message'; });
         this.lastError = '';
+        run.said = '';
         this.state('playing', 'Mixing into ' + c.name);
-        run.timer = setInterval(() => this.pump(run, c.rate), TICK_MS);
-        this.pump(run, c.rate);
+        // The first block goes out a moment later: if the mixer refuses the ring it prints why first, and that
+        // message is what the Setup test shows instead of a bare broken pipe.
+        setTimeout(() => {
+            if (this.run !== run) return;
+            this.lastAccepted = run.accepted;
+            run.timer = setInterval(() => this.pump(run, c.rate), TICK_MS);
+            this.pump(run, c.rate);
+        }, 120);
         return true;
     }
 
@@ -266,19 +298,21 @@ class RingMixPlayer {
 
     fail(run, msg) {
         if (this.run !== run) return;
+        // A broker pipe is a symptom: the reason is what the mixer printed before it went away.
+        const said = run.said ? ' - ' + run.said : '';
         this.stop();
-        this.state('error', msg);
+        this.state('error', msg + said);
     }
 
     stop() {
         const run = this.run;
         if (!run) return;
         this.run = null;
-        clearInterval(run.timer);
+        if (run.timer) clearInterval(run.timer);
         try { run.child.stdin.destroy(); } catch (_) { /* gone */ }
         try { run.child.kill('SIGTERM'); } catch (_) { /* gone */ }
         this.state('off', '');
     }
 }
 
-module.exports = { RingMixPlayer, TOOL, SHM, RATE, PYTHON, PYTHON_NAMES, channels, pickChannel, downsample, findPython, pythonIn, canExec };
+module.exports = { RingMixPlayer, TOOL, SHM, RATE, MUSIC_RING, MUSIC_NAMES, PYTHON, PYTHON_NAMES, channels, pickChannel, downsample, findPython, pythonIn, canExec };
