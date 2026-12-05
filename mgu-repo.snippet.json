@@ -1,5 +1,5 @@
 {
-  "_comment": "Add both objects to the components array of mgu-repo.json in your fork of the repository.",
+  "_comment": "Merge all component objects into the components array of mgu-repo.json in your fork of the repository.",
   "components": [
     {
       "id": "mgu-sound-mix",
@@ -30,6 +30,27 @@
         "mgu-sound-net": "0.1.0",
         "mgu-sound-pcm": "0.1.0",
         "mgu-sound-mix": "0.1.0"
+      }
+    },
+    {
+      "id": "cristmas_cluster",
+      "kind": "app",
+      "title": "CristmasCluster",
+      "version": "1.0.2",
+      "path": "apps/cristmas_cluster",
+      "mguHmi": [
+        "ID7"
+      ],
+      "requires": {
+        "cluster-render": "0.4.0"
+      },
+      "build": {
+        "python": "tools/build_store_app.py",
+        "args": [
+          "{id}"
+        ],
+        "sdk": "oap-sdk",
+        "output": "dist/{id}@{version}.tgz"
       }
     }
   ]
