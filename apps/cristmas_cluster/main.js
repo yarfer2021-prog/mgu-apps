@@ -18,8 +18,9 @@ const { isSafelyParked, hasPanelTarget } = require('./safety');
 
 // Pixel-memory fallback ladder for the full-panel show. Full size never fits under the
 // renderer's ~5.5 MB/s shared budget (one 1920x720 RGBA frame is 5.28 MB), so start at 0.75
-// and step down on refusal or stall.
-const FALLBACK_SCALES = [0.75, 0.6, 0.5, 0.4];
+// and step down on refusal or stall. 0.3 is the last rung (576x216, ~0.48 MB) for cars where
+// BMW's own cluster leaves almost nothing spare.
+const FALLBACK_SCALES = [0.75, 0.6, 0.5, 0.4, 0.3];
 
 mgu.run({
     async start(ctx) {
@@ -53,6 +54,7 @@ mgu.run({
         let phase = 0;
         let garlandT0 = 0;
         let lastGarlandDraw = 0;
+        let garlandRetry = 0;             // automatic garland rebuilds after a renderer stall (max 1)
         let gstrip = null;                // garland delta renderer (createRenderer)
         let animTimer = null;
         const rendererCheckStarted = Date.now();
@@ -90,6 +92,7 @@ mgu.run({
         function stopAll(reason, nextMode) {
             if (animTimer) { clearInterval(animTimer); animTimer = null; }
             clearLayer();
+            garlandRetry = 0;
             resumeMap();                   // give the cluster back to the map
             requested = false;               // stopping must survive the next tick()
             mode = nextMode || 'off';
@@ -136,7 +139,7 @@ mgu.run({
             }
             requested = false;
             mode = 'off';
-            notice = 'Not enough cluster graphics memory. Close other cluster apps (e.g. Cluster Themes) and retry.';
+            notice = 'Not enough cluster graphics memory. Close other cluster apps, or set While driving to garland, and retry.';
             updateButtons();
         }
 
@@ -286,6 +289,7 @@ mgu.run({
         cr.on('layer', (layerRefEvent, state, reason) => {
             if (layerRefEvent !== layerRef) return;
             rendererLayerState = state;
+            if (state === 'shown') garlandRetry = 0;
             if (['error', 'hidden', 'stalled', 'suspended'].indexOf(state) >= 0 && requested) {
                 if (mode === 'park' && state === 'stalled') {
                     // Budget starvation (another cluster app drawing): fall back to a
@@ -298,6 +302,15 @@ mgu.run({
                         return;
                     }
                     fallbackToGarland('Renderer stalled the panel layer.');
+                    return;
+                }
+                if (mode === 'drive' && state === 'stalled' && garlandRetry < 1) {
+                    // The garland is the smallest layer we can offer; rebuild it once
+                    // before giving up (the stall may have been a transient budget dip).
+                    garlandRetry++;
+                    log.warn('garland layer stalled by renderer; rebuilding once (' + (reason || 'no reason given') + ')');
+                    clearLayer();
+                    startGarland('(after renderer stall) ');
                     return;
                 }
                 stopAll('Lights stopped by renderer (' + state + (reason ? ': ' + reason : '') + ').');

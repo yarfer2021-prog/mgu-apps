@@ -1,11 +1,12 @@
 'use strict';
 /*
  * Garland strip for driving mode: a thin transparent band across the top edge of the
- * cluster with a string of twinkling bulbs. ~0.9 MB of RGBA per frame, transparent
+ * cluster with a string of twinkling bulbs. ~0.5 MB of RGBA per frame (the bulbs only
+ * occupy the top ~54 rows, so the strip is 64 px tall, not 110), transparent
  * background so BMW's cluster stays fully visible underneath (speed, rpm, warning lights).
  */
 
-const W = 1920, H = 110;
+const W = 1920, H = 64;
 const SWAGS = 7;
 const PALETTE = [
     [255, 84, 84],    // red
