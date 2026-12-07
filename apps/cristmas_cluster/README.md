@@ -1,6 +1,23 @@
 # CristmasCluster
 
-Standalone MGU Store app source for a multicolour instrument-cluster display inspired by the supplied photo. It uses automotive indicator-style icons only: no holiday ornaments, trees, snowflakes or other seasonal symbols. The original cluster is covered by the full-screen image layer while the show runs. The symbols are decorative and are not real vehicle warning telltales.
+Standalone MGU Store app source for animated holiday lights on the instrument cluster. Icons are decorative only — they are NOT real vehicle warning telltales. The full show replaces the cluster while parked; a thin garland strip runs along the top edge while driving.
+
+## What was broken in 1.0.x and how 1.1.0 fixes it
+
+On-device report (G05, ID7): `Renderer refused the cluster layer: the service's pixel memory is full` — the app tried to upload one full-screen 1920×720 RGBA layer (5.5 MB) and `cluster-render` refused it before anything was drawn, so the app did nothing at all — neither parked nor driving.
+
+Fixes in 1.1.0:
+
+1. **Fallback ladder for the panel layer.** On refusal the app retries at reduced sizes: 1920×720 → 1440×540 → 1152×432 → 960×360 → 768×288 (box-downsampled, aspect preserved, centered). Smaller layer = less renderer pixel memory. If even the smallest is refused, the app falls back to the garland strip instead of giving up silently.
+2. **Works while driving now.** Previously the display refused to run anywhere except a fresh parked state, so it did nothing in normal driving. Now a dedicated "While driving" setting (Settings → While driving) draws a **thin, transparent garland of twinkling bulbs along the top edge** (1920×110, ~0.9 MB, BMW cluster stays fully visible underneath). Default: `garland`. Set to `off` to keep the parked-only behavior.
+3. **Better diagnostics.** The status screen now shows the renderer backend, its pixel budget (from the service's `budget` event), the current layer state, and the scale the panel layer fell back to. The refuse event now triggers a retry at a smaller size instead of killing the show.
+4. **Updates are partial.** Parked mode updates only the changed icon tiles (16 rects per tick, as before). Garland mode redraws its small strip every ~180 ms.
+
+## Safety model
+
+- **Parked (full show):** requires a fresh speed sample of exactly 0 km/h AND selector `P`. Any other state tears the layer down within one tick (~100 ms). Replaces the whole cluster — do not use while driving.
+- **Driving (garland):** a top-edge decorative strip only; speed, rpm, warnings and the MGU's own telltales stay fully visible. Simply decorative — never a warning substitute.
+- Switching off (button or settings change) destroys the layer immediately.
 
 ## Add to an MGU apps repository
 
@@ -9,17 +26,20 @@ Standalone MGU Store app source for a multicolour instrument-cluster display ins
 3. Build with `python3 tools/build_store_app.py cristmas_cluster`.
 4. Upload the generated package to the repository's normal app release/store workflow.
 
-Requires the repository's `cluster-render` app at version 0.4.0 or later and an ID7-compatible MGU with the renderer service. The app checks for the service and the `panel` target before showing anything. If it is unavailable, the app offers installation steps: in MGU Store, add source `robertnisipeanu/idrive-apps`, find **Cluster renderer**, and install it. The package manifest also declares the renderer dependency, so an MGU Store installation can resolve it as a dependency. The app starts in the background but never takes over the cluster automatically. Tap **Lights: Off (park only)** to request the display.
+Requires the repository's `cluster-render` app at version 0.4.0 or later and an ID7-compatible MGU with the renderer service. The app checks for the service and the `panel` target before showing anything. If it is unavailable, the app offers installation steps: in MGU Store, add source `robertnisipeanu/idrive-apps`, find **Cluster renderer**, and install it. The package manifest also declares the renderer dependency, so an MGU Store installation can resolve it as a dependency. The app starts in the background but never takes over the cluster automatically. Tap **Lights: Off** to request the display.
+
+## Install order (important)
+
+1. `cluster-render` must be installed and **running** first (MGU Store → `robertnisipeanu/idrive-apps` → Cluster renderer).
+2. If another cluster app (e.g. Cluster Themes) holds the full panel, CristmasCluster's full-screen layer may be refused with "pixel memory is full" — the app now reports this and falls back to the smaller ladder, then to the garland strip, and tells you to close the other app.
 
 ## Safety and behavior
 
-- The app requests read-only speed and selector signals.
-- The display can start only after a fresh, live reading confirms selector `P` and exactly 0 km/h. Missing, stale, demo, reverse/neutral/drive, negative, or nonzero readings keep the display off.
-- While active, the app checks the latest speed and selector every 100 ms and hides/releases its layer if the speed sample is older than 5 seconds or the car is no longer confirmed in Park at zero speed. It does not restart automatically; tap the button again when parked.
-- This is a full-panel overlay and replaces the normal cluster while active. Use only when parked, and switch it off before driving. The app cannot guarantee a specific vehicle/firmware will expose the compatible renderer target.
-- Animation updates only small changed icon tiles; it does not stream a full 1920×720 frame each tick.
-- The app uses one full-panel image layer and limits renderer dirty updates to 16 icon rectangles per frame, matching the renderer protocol limits.
+- Read-only speed and selector signals; nothing is written to the car.
+- While active, the app re-checks speed/selector every 100 ms. Stale (>5 s) or non-park states release the layer.
+- Decorative icons and garland are not warnings. Do not use while driving except the garland mode, which occludes nothing.
+- The full-panel show intentionally cannot start while the car is in motion.
 
 ## Reference and attribution
 
-The implementation follows the public `cluster-render` image-layer API used by the `Cluster Themes` app. The bundled Node client is copied from the MGU `custom_cluster` app and retains its MPL-2.0 license and copyright notice. The artwork and animation code in `main.js` and `show.js` are original to this app.
+The implementation follows the public `cluster-render` image-layer API used by the `Cluster Themes` app. The bundled Node client is copied from the MGU `custom_cluster` app and retains its MPL-2.0 license and copyright notice. The artwork and animation code in `show.js` / `garland.js` is original to this app.

@@ -1,174 +1,355 @@
 'use strict';
 
-// Full-panel multicolour automotive icon show using the public cluster-render client API.
-// Every icon is decorative. A fresh, live speed sample at exactly 0 km/h is required.
+// CristmasCluster: animated holiday lights on the instrument cluster.
+// Two modes:
+//   park  - full-panel takeover with animated indicator icons (parked only, 0 km/h + P).
+//           Falls back to a smaller layer if the renderer's pixel memory cannot fit 1920x720;
+//           falls back to the garland strip if even a small layer is refused.
+//   drive - thin transparent garland strip along the top edge (safe while driving;
+//           BMW's cluster stays fully visible underneath).
+// Icons and the garland are decorative only and are never warnings.
 const mgu = require('./kit/mgu');
 const Car = require('./kit/car');
 const { ClusterRender } = require('./cluster_render_client');
-const { makeArtwork, updateIcons, W, H } = require('./show');
+const { makeArtwork, scaleArtwork, updateIcons, W, H } = require('./show');
+const garland = require('./garland');
 const { isSafelyParked, hasPanelTarget } = require('./safety');
+
+// Pixel-memory fallback ladder for the full-panel show. Full size first; each step
+// is ~40% less memory than the previous.
+var FALLBACK_SCALES = [1, 0.75, 0.6, 0.5, 0.4];
 
 mgu.run({
     async start(ctx) {
-        const { ui, log, settings } = ctx;
+        const ui = ctx.ui, log = ctx.log, settings = ctx.settings;
         const car = new Car(ctx, ['speed', 'gear'], { pollMs: 3000 });
         const cr = new ClusterRender('cristmas_cluster');
-        let requested = false;
-        let shown = false;
-        let ref = 0;
-        let timer = null;
-        let artwork = null;
-        let iconState = null;
-        let cursor = 0;
-        let phase = 0;
-        let showInstallHelp = false;
+
+        let requested = false;          // user toggled lights on
+        let mode = 'off';               // 'off' | 'park' | 'drive'
+        let parkedFresh = false;        // cached isSafelyParked()
+        let parkBlocked = false;        // panel refused this session until we leave park mode or user re-toggles
+        let artworkCache = null;        // full-size artwork, computed once per session
+        let layerRef = 0;               // active image layer ref
+        let layerKind = null;           // 'panel' | 'garland'
+        let panelView = null;           // { pixels, icons, w, h, scale } for the panel mode
+        let parkScaleIndex = 0;         // which ladder step we are on
+        let panelReady = false;         // layer accepted and shown
         let rendererState = 'checking';
+        let rendererTargets = '';
+        let rendererBudget = '';
         let rendererLayerState = 'off';
         let layerCreatedAt = 0;
+        let showInstallHelp = false;
+        let notice = 'Decorative lights. The full show starts only while parked.';
+        let cursor = 0;
+        let phase = 0;
+        let garlandT0 = 0;
+        let lastGarlandDraw = 0;
+        let animTimer = null;
         const rendererCheckStarted = Date.now();
-        let notice = 'Decorative lights. Enable only while safely parked.';
 
-        function freshStopped() {
-            return isSafelyParked(car.data(), Date.now());
+        function parkedNow() {
+            parkedFresh = isSafelyParked(car.data(), Date.now());
+            return parkedFresh;
         }
+
+        function desiredMode() {
+            if (!requested) return 'off';
+            const d = settings.get('whileDriving') || 'garland';
+            if (parkedNow()) return parkBlocked ? (d === 'garland' ? 'drive' : 'off') : 'park';
+            return d === 'garland' ? 'drive' : 'off';
+        }
+
         function clearLayer() {
-            if (ref) {
-                const oldRef = ref;
-                ref = 0;
-                try { cr.set(oldRef, { visible: false }); } catch (_) {}
-                try { cr.drop(oldRef); } catch (_) {}
+            if (layerRef) {
+                const old = layerRef;
+                layerRef = 0; panelView = null; panelReady = false; rendererLayerState = 'off';
+                try { cr.set(old, { visible: false }); } catch (_) {}
+                try { cr.drop(old); } catch (_) {}
             }
-            shown = false;
-            rendererLayerState = 'off';
         }
-        function stop(reason) {
-            requested = false;
-            if (timer) { clearInterval(timer); timer = null; }
+
+        function stopAll(reason, nextMode) {
+            if (animTimer) { clearInterval(animTimer); animTimer = null; }
             clearLayer();
-            notice = reason;
+            requested = false;               // stopping must survive the next tick()
+            mode = nextMode || 'off';
+            if (reason) { notice = reason; }
             updateButtons();
         }
-        function drawInitial() {
-            if (!requested || !freshStopped() || !cr.ready || ref) return;
-            ref = cr.image({ target: 'panel', klass: 'overlay', z: 20,
-                x: 0, y: 0, w: W, h: H, iw: W, ih: H, visible: true });
-            if (!ref) { stop('Renderer could not create the panel layer.'); return; }
+
+        // ---------- panel (park) mode ----------
+
+        function tryParkScale(idx) {
+            if (mode !== 'park') return; // mode changed while we were working
+            parkScaleIndex = idx;
+            const scale = FALLBACK_SCALES[idx];
+            if (!artworkCache) artworkCache = makeArtwork(settings.get('brightness') || 'normal');
+            panelView = scaleArtwork(artworkCache, scale);
+            const w = panelView.w, h = panelView.h;
+            const ref = cr.image({ target: 'panel', klass: 'overlay', z: 20,
+                x: Math.floor((W - w) / 2), y: Math.floor((H - h) / 2), w: w, h: h, iw: w, ih: h, visible: true });
+            if (!ref) {
+                // client-side refusal (bad size): try next step
+                if (idx + 1 < FALLBACK_SCALES.length) return tryParkScale(idx + 1);
+                return fallbackToGarland('Panel layer refused by the app itself.');
+            }
+            layerRef = ref;
+            layerKind = 'panel';
             rendererLayerState = 'requesting';
             layerCreatedAt = Date.now();
-            artwork = makeArtwork(settings.get('brightness') || 'normal');
-            iconState = artwork;
-            if (!cr.pixels(ref, null, artwork.pixels)) { stop('Renderer rejected the initial cluster image.'); return; }
-            shown = true;
-            cursor = 0;
-            phase = 0;
-            notice = 'Lights on. They turn off if speed data changes or goes stale.';
-            if (!timer) timer = setInterval(tick, 100);
+            if (!cr.pixels(ref, null, panelView.pixels)) {
+                log.warn('panel image rejected by client at scale ' + scale);
+                if (idx + 1 < FALLBACK_SCALES.length) { clearLayer(); return tryParkScale(idx + 1); }
+                return fallbackToGarland('Panel image rejected by the renderer.');
+            }
+            log.info('park layer created at scale ' + scale + ' (' + w + 'x' + h + ')');
+        }
+
+        function fallbackToGarland(reason) {
+            parkBlocked = true; // stop the panel ladder from re-running every tick
+            clearLayer();
+            log.warn('panel fallback: ' + reason + ((settings.get('whileDriving') || 'garland') === 'garland' ? ' -> trying garland strip' : ' -> lights off (garland disabled in settings)'));
+            const d = settings.get('whileDriving') || 'garland';
+            if (d === 'garland' && startGarland('(reduced) ' + reason)) {
+                ensureAnimTimer();
+                return;
+            }
+            requested = false;
+            mode = 'off';
+            notice = 'Not enough cluster graphics memory. Close other cluster apps (e.g. Cluster Themes) and retry.';
             updateButtons();
         }
-        function tick() {
-            if (!requested) return;
-            if (!freshStopped()) { stop('Lights stopped: fresh live speed must be 0 km/h.'); return; }
-            if (!cr.ready) { stop('Lights stopped: cluster renderer disconnected.'); return; }
-            if (!shown) { drawInitial(); return; }
-            if (rendererLayerState !== 'shown' && Date.now() - layerCreatedAt > 10000) {
-                stop('Renderer did not confirm that the cluster layer became visible.'); return;
+
+        // ---------- garland (drive) mode ----------
+
+        function startGarland(extraNote) {
+            const buf = garland.render(0, settings.get('brightness') || 'normal');
+            const ref = cr.image({ target: 'panel', klass: 'overlay', z: 30,
+                x: 0, y: 0, w: garland.W, h: garland.H, iw: garland.W, ih: garland.H, visible: true });
+            if (!ref) {
+                mode = 'off';
+                requested = false;
+                notice = (extraNote ? extraNote + ' ' : '') + 'Garland layer could not be created.';
+                updateButtons();
+                return false;
             }
-            phase++;
-            const batchSize = Math.min(16, iconState.icons.length - cursor);
-            const rects = updateIcons(iconState, cursor, batchSize, phase,
-                settings.get('animation') || 'chase', settings.get('brightness') || 'normal');
-            if (rects.rects.length && !cr.pixels(ref, rects.rects, rects.bytes)) {
-                stop('Renderer rejected an animation update.'); return;
+            layerRef = ref;
+            layerKind = 'garland';
+            panelView = null;
+            rendererLayerState = 'requesting';
+            layerCreatedAt = Date.now();
+            garlandT0 = Date.now();
+            lastGarlandDraw = 0;
+            if (!cr.pixels(ref, null, buf)) {
+                clearLayer();
+                mode = 'off';
+                requested = false;
+                notice = (extraNote ? extraNote + ' ' : '') + 'Garland image rejected.';
+                updateButtons();
+                return false;
             }
-            cursor += batchSize;
-            if (cursor >= iconState.icons.length) cursor = 0;
+            mode = 'drive';
+            notice = (extraNote ? extraNote + ' ' : '') + 'Garland on the top edge. Full show returns when parked.';
+            updateButtons();
+            return true;
         }
+
+        function enterMode(next) {
+            clearLayer();
+            mode = next;
+            cursor = 0;
+            phase = 0;
+            if (next === 'park') {
+                tryParkScale(parkScaleIndex);
+                if (mode === 'park' && layerRef) {
+                    notice = 'Lights on. Turn them off before driving.' + (panelView && panelView.scale < 1 ? ' (reduced size ' + panelView.scale + 'x)' : '');
+                }
+            } else if (next === 'drive') {
+                startGarland('');
+            }
+            ensureAnimTimer();
+            updateButtons();
+        }
+
+        function ensureAnimTimer() {
+            if (animTimer) return;
+            animTimer = setInterval(tick, 100);
+        }
+
+        function tick() {
+            // validity checks
+            if (!requested) return;
+            if (!cr.ready) { if (mode !== 'off') stopAll('Lights stopped: cluster renderer disconnected.'); return; }
+            if (rendererLayerState !== 'shown' && Date.now() - layerCreatedAt > 10000 && mode !== 'off') {
+                if (mode === 'park') {
+                    // refused or never confirmed: try smaller scale before giving up
+                    if (parkScaleIndex + 1 < FALLBACK_SCALES.length) {
+                        const next = parkScaleIndex + 1;
+                        log.warn('panel layer not confirmed; retrying at scale ' + FALLBACK_SCALES[next]);
+                        clearLayer();
+                        tryParkScale(next);
+                    } else {
+                        fallbackToGarland('Renderer did not confirm the panel layer.');
+                    }
+                } else {
+                    stopAll('Renderer did not confirm the garland layer.');
+                }
+                return;
+            }
+            // mode transitions on parked/driving change
+            const want = desiredMode();
+            if (want !== mode) {
+                clearLayer();
+                // Leaving park mode re-enables a fresh full-size attempt next time we park.
+                if (mode === 'park' && want !== 'park') { parkBlocked = false; parkScaleIndex = 0; artworkCache = null; }
+                mode = 'off';
+                if (want === 'park') { parkScaleIndex = 0; } // fresh full-size attempt each time we park
+                enterMode(want);
+                if (mode === 'off' && requested) updateButtons();
+                return;
+            }
+            if (mode === 'park' && panelView) {
+                phase++;
+                const batch = Math.min(16, panelView.icons.length - cursor);
+                const upd = updateIcons(panelView, cursor, batch, phase,
+                    settings.get('animation') || 'chase', settings.get('brightness') || 'normal');
+                if (upd.rects.length && !cr.pixels(layerRef, upd.rects, upd.bytes)) {
+                    stopAll('Renderer rejected an animation update.');
+                }
+                cursor += batch;
+                if (cursor >= panelView.icons.length) cursor = 0;
+            } else if (mode === 'drive') {
+                const now = Date.now();
+                if (now - lastGarlandDraw >= 180) {
+                    lastGarlandDraw = now;
+                    const buf = garland.render((now - garlandT0) / 1000, settings.get('brightness') || 'normal');
+                    if (!cr.pixels(layerRef, null, buf)) {
+                        stopAll('Renderer rejected the garland update.');
+                    }
+                }
+            }
+        }
+
         function updateButtons() {
-            ui.text('BTN_TOGGLE', requested ? 'Lights: On (park only)' : 'Lights: Off (park only)');
+            const label = requested
+                ? (mode === 'drive' ? 'Lights: On (garland)' : 'Lights: On (park)')
+                : 'Lights: Off';
+            ui.text('BTN_TOGGLE', label);
             ui.text('BTN_RENDER_HELP', cr.ready ? 'Renderer status' : 'Get cluster-render');
         }
 
         cr.on('ready', () => {
             const targetList = String(cr.targets || '');
             rendererState = hasPanelTarget(targetList) ? 'ready' : 'unsupported';
-            log.info('cluster-render ready: ' + (cr.targets || 'unknown targets') + '; panel=' + rendererState);
-            if (requested && rendererState === 'ready') drawInitial();
-            else if (requested) stop('This renderer does not advertise the full cluster panel target.');
+            log.info('cluster-render ready: ' + (cr.targets || 'unknown') + '; panel=' + rendererState);
             updateButtons();
+            if (requested) { // try again now that we know targets
+                const want = desiredMode();
+                if (want !== mode) { clearLayer(); mode = 'off'; if (want === 'park') parkScaleIndex = 0; enterMode(want); }
+            }
         });
         cr.on('disconnected', () => {
             rendererState = 'missing';
-            if (requested) stop('Lights stopped: cluster-render disconnected.');
+            if (requested) stopAll('Lights stopped: cluster renderer disconnected.');
             updateButtons();
         });
-        cr.on('layer', (layerRef, state, reason) => {
-            if (layerRef !== ref) return;
+        cr.on('budget', (capKb, maxKb, reason) => {
+            rendererBudget = 'budget ' + capKb + '/' + maxKb + ' KB/s' + (reason ? ' (' + reason + ')' : '');
+            log.info('renderer ' + rendererBudget);
+        });
+        cr.on('layer', (layerRefEvent, state, reason) => {
+            if (layerRefEvent !== layerRef) return;
             rendererLayerState = state;
             if (['error', 'hidden', 'stalled', 'suspended'].indexOf(state) >= 0 && requested) {
-                stop('Lights stopped by renderer (' + state + (reason ? ': ' + reason : '') + ').');
+                stopAll('Lights stopped by renderer (' + state + (reason ? ': ' + reason : '') + ').');
             }
         });
-        cr.on('refused', (op, layerRef, reason) => {
-            if (layerRef === ref && requested)
-                stop('Renderer refused the cluster layer' + (reason ? ': ' + reason : '.'));
+        cr.on('refused', (op, layerRefEvent, reason) => {
+            if (layerRefEvent !== layerRef || !requested) return;
+            const why = reason || 'pixel memory full';
+            if (mode === 'park' && parkScaleIndex + 1 < FALLBACK_SCALES.length) {
+                log.warn('panel layer refused at scale ' + FALLBACK_SCALES[parkScaleIndex] + ' (' + why + '); retrying smaller');
+                const next = parkScaleIndex + 1;
+                clearLayer();
+                tryParkScale(next);
+            } else if (mode === 'park') {
+                fallbackToGarland('Renderer refused the panel layer (' + why + ').');
+            } else {
+                stopAll('Renderer refused the garland layer (' + why + ').');
+            }
         });
         cr.connect();
 
         ui.onClick('BTN_TOGGLE', () => {
-            if (requested) { stop('Lights switched off.'); return; }
+            if (requested) { stopAll('Lights switched off.'); return; }
             if (!cr.ready || rendererState !== 'ready') {
                 showInstallHelp = true;
-                notice = rendererState === 'unsupported' ? 'Renderer found, but it does not provide the panel target.' : 'cluster-render is not detected or is not running.';
-                updateButtons();
-                return;
-            }
-            if (!freshStopped()) {
-                notice = 'Unavailable: wait for fresh live speed data showing 0 km/h.';
+                notice = rendererState === 'unsupported'
+                    ? 'Renderer found, but it does not provide the panel target.'
+                    : 'cluster-render is not detected or is not running.';
                 updateButtons();
                 return;
             }
             requested = true;
-            notice = 'Starting lights…';
-            drawInitial();
-            if (!timer) timer = setInterval(tick, 100);
+            parkBlocked = false;   // fresh attempt every time the user switches the lights on
+            ensureAnimTimer();
+            const want = desiredMode();
+            if (want === 'off') {
+                // not parked and garland disabled in settings
+                notice = 'Park and stop (0 km/h) for the full show, or enable "While driving: garland" in Settings.';
+                requested = false;
+                updateButtons();
+                return;
+            }
+            if (want === 'park') parkScaleIndex = 0;
+            mode = 'off';
+            enterMode(want);
             updateButtons();
         });
         ui.onClick('BTN_RENDER_HELP', () => {
             showInstallHelp = !showInstallHelp;
-            notice = showInstallHelp ? (cr.ready ? 'Renderer status: ' + rendererState + '; targets ' + cr.targets + '.' :
-                'Install Cluster renderer from the MGU Store, then return here.') : 'Renderer status: ' + rendererState + '.';
+            notice = showInstallHelp
+                ? (cr.ready ? 'Renderer status: ' + rendererState + '; targets ' + rendererTargetsOrDash() + '.' : 'Install Cluster renderer from the MGU Store, then return here.')
+                : 'Renderer status: ' + rendererState + '.';
             updateButtons();
         });
+
+        function rendererTargetsOrDash() { return cr.targets || rendererTargets || 'none reported'; }
+
         updateButtons();
+
         ctx.loop('MAIN', 4, async () => {
             const t = ctx.theme();
             const cv = ctx.canvas(1600, 520).clear(t.bg);
+            const parked = parkedNow();
             cv.text('CristmasCluster', 56, 72, 36, t.text, { literal: true });
-            cv.text('Full-screen animated automotive indicator icons', 56, 126, 23, t.text, { literal: true });
-            cv.text('Status: ' + (requested ? 'ON' : 'OFF'), 56, 205, 28, requested ? '#35d98b' : t.text, { literal: true });
-            cv.text('Vehicle: ' + (freshStopped() ? 'Park · 0 km/h (live)' : 'Park and fresh 0 km/h not confirmed'), 56, 255, 23, t.text, { literal: true });
-            cv.text('cluster-render: ' + (cr.ready ? rendererState : (Date.now() - rendererCheckStarted > 5000 ? 'not detected / not running' : 'checking…')),
+            cv.text('Animated holiday lights for the instrument cluster', 56, 126, 23, t.text, { literal: true });
+            cv.text('Status: ' + (requested ? (mode === 'drive' ? 'ON (garland)' : 'ON (park)') : 'OFF'), 56, 205, 28, requested ? '#35d98b' : t.text, { literal: true });
+            cv.text('Vehicle: ' + (parked ? 'Park - 0 km/h (live)' : 'in motion / not confirmed parked'), 56, 255, 23, t.text, { literal: true });
+            cv.text('cluster-render: ' + (cr.ready ? rendererState : (Date.now() - rendererCheckStarted > 5000 ? 'not detected / not running' : 'checking...')),
                 56, 305, 21, cr.ready && rendererState === 'ready' ? '#35d98b' : t.warn, { literal: true });
             if (showInstallHelp && cr.ready) {
-                cv.text('Renderer backend: ' + (cr.backend || 'unknown'), 56, 355, 21, t.text, { literal: true });
-                cv.text('Available targets: ' + (cr.targets || 'none reported'), 56, 391, 19, t.text, { literal: true });
-                cv.text('Panel layer: ' + rendererLayerState, 56, 424, 19, t.text, { literal: true });
-                if (rendererState === 'unsupported') cv.text('Update Cluster renderer in MGU Store for panel:1920x720.', 56, 457, 17, t.warn, { literal: true });
+                cv.text('Backend: ' + (cr.backend || 'unknown') + (rendererBudget ? ' · ' + rendererBudget : ''), 56, 355, 21, t.text, { literal: true });
+                cv.text('Targets: ' + rendererTargetsOrDash(), 56, 388, 21, t.text, { literal: true });
+                cv.text('Layer: ' + rendererLayerState + (mode === 'park' && panelView && panelView.scale < 1 ? ' (reduced x' + panelView.scale + ')' : ''), 56, 421, 21, t.text, { literal: true });
+                if (rendererState === 'unsupported') cv.text('Update Cluster renderer in MGU Store for panel:1920x720.', 56, 454, 17, t.warn, { literal: true });
             } else if (showInstallHelp || (!cr.ready && Date.now() - rendererCheckStarted > 5000)) {
                 cv.text('To get the required renderer:', 56, 355, 21, t.text, { literal: true });
                 cv.text('MGU Store → Sources → add robertnisipeanu/idrive-apps', 56, 391, 19, t.text, { literal: true });
-                cv.text('Find “Cluster renderer” → Install, then return here.', 56, 424, 19, t.text, { literal: true });
+                cv.text('Find "Cluster renderer" → Install, then return here.', 56, 424, 19, t.text, { literal: true });
                 cv.text('Source: github.com/robertnisipeanu/idrive-apps', 56, 457, 17, t.text, { literal: true });
             } else {
                 cv.text(notice, 56, 355, 21, t.warn, { literal: true });
-                cv.text('The display replaces the original cluster while active. Park first; decorative icons are not warnings.',
+                cv.text('Full show replaces the cluster while parked. Garland mode stays on the top edge while driving.',
                     56, 420, 19, t.text, { literal: true });
             }
             await ui.image('MAIN_GFX', cv);
         });
 
         function shutdown() {
-            try { stop('App stopped.'); } catch (_) {}
+            try { stopAll('App stopped.'); } catch (_) {}
             try { cr.close(); } catch (_) {}
             process.exit(0);
         }

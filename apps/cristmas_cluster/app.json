@@ -1,8 +1,8 @@
 {
   "id": "cristmas_cluster",
   "title": "CristmasCluster",
-  "description": "Parked-only multicolour animated automotive indicator icons across the instrument cluster.",
-  "version": "1.0.2",
+  "description": "Animated holiday lights for the instrument cluster: a full-panel multicolour light show while parked, and a thin glowing garland on the top edge while driving (cluster stays fully visible). Falls back to a smaller layer when the renderer is short on pixel memory.",
+  "version": "1.1.0",
   "vendor": "custom",
   "loggingId": "CCL1",
   "iconGlyph": "CC",
@@ -21,8 +21,8 @@
       "kind": "canvas",
       "title": "CristmasCluster",
       "buttons": [
-        ["BTN_TOGGLE", "Lights: Off (park only)"],
-        ["BTN_RENDER_HELP", "Get cluster-render"],
+        ["BTN_TOGGLE", "Lights: Off"],
+        ["BTN_RENDER_HELP", "Renderer status"],
         ["BTN_SETTINGS", "Settings"]
       ]
     }
@@ -41,6 +41,16 @@
       "type": "choice",
       "default": "chase",
       "options": [["chase", "Garland chase"], ["twinkle", "Twinkle"]]
+    },
+    {
+      "key": "whileDriving",
+      "label": "While driving",
+      "type": "choice",
+      "default": "garland",
+      "options": [
+        ["garland", "Garland on the top edge (safe, recommended)"],
+        ["off", "Off - lights only while parked"]
+      ]
     }
   ],
   "mguAppStartType": "autostart"
