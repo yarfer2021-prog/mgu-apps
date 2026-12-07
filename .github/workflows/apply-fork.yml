@@ -26,14 +26,18 @@ jobs:
         run: |
           echo "node: $(node --version 2>/dev/null || echo missing)"
           echo "python3: $(python3 --version 2>/dev/null || echo missing)"
-          echo "unzip: $(unzip -v 2>/dev/null | head -n1 || echo missing)"
           ls -la active-sound-drive.zip || { echo "::error::active-sound-drive.zip is missing in the repository root"; exit 1; }
-          if ! (command -v unzip >/dev/null && unzip -tq active-sound-drive.zip >/dev/null); then
-            echo "::error::active-sound-drive.zip is not a valid zip archive (LFS pointer? corruption?)"
-            head -c 200 active-sound-drive.zip | od -c | head -5 || true
-            exit 1
-          fi
-          echo "zip OK"
+          python3 -c "
+          import zipfile, sys
+          try:
+              z = zipfile.ZipFile('active-sound-drive.zip')
+              bad = z.testzip()
+              assert bad is None, 'corrupt member: ' + str(bad)
+              print('zip OK,', len(z.infolist()), 'entries')
+          except Exception as e:
+              print('::error::active-sound-drive.zip is not a valid zip archive:', e)
+              sys.exit(1)
+          "
           if [ -f mgu-repo.json ]; then
             python3 -c "import json,sys; json.load(open('mgu-repo.json', encoding='utf-8-sig'))" \
               && echo "mgu-repo.json: valid JSON" \
@@ -44,11 +48,18 @@ jobs:
 
       - name: Unpack
         run: |
-          if command -v unzip >/dev/null; then
-            unzip -o active-sound-drive.zip -d .
-          else
-            python3 -m zipfile -e active-sound-drive.zip .
-          fi
+          python3 - <<'PY'
+          import zipfile, os
+          with zipfile.ZipFile('active-sound-drive.zip') as z:
+              z.extractall('.')
+          # normalize permissions regardless of how the archive was packed
+          for root, dirs, files in os.walk('.'):
+              for d in dirs:
+                  os.chmod(os.path.join(root, d), 0o755)
+              for f in files:
+                  os.chmod(os.path.join(root, f), 0o644)
+          print('extracted', len(os.listdir('.')), 'top-level entries')
+          PY
           rm active-sound-drive.zip
 
       - name: Add the MGU Store catalog entries
