@@ -40,6 +40,16 @@ Requires the repository's `cluster-render` app at version 0.4.0 or later and an 
 - Decorative icons and garland are not warnings. Do not use while driving except the garland mode, which occludes nothing.
 - The full-panel show intentionally cannot start while the car is in motion.
 
+## Maps on cluster (Waze / Maps on cluster app)
+
+If you run **Maps on cluster** (`robertnisipeanu/idrive-apps`) together with CristmasCluster, both draw on the same cluster and share the renderer's ~5.5 MB/s upload budget. CristmasCluster therefore **pauses the map on the cluster while its lights are on** and turns it back on when the lights go off (the **Pause Maps on cluster while lights on** setting, on by default). Only the cluster slot is touched; a HUD map, if any, is left alone. If the app crashes while the lights are on, the map is restored automatically on the next start.
+
+## 1.1.0 and 1.2.0 fixes
+
+**1.1.0** — **fallback ladder** (1920×720 refused → 1440×540 → 1152×432 → 960×360 → 768×288), a **garland strip** mode for driving (thin transparent 1920×110 band on the top edge), better diagnostics (renderer budget, layer state), and a fix for the app never turning the lights off again (`stopAll` never reset `requested`).
+
+**1.2.0** — **Maps on cluster cooperation** (`waze.js`): pauses the map on the cluster while lights are on, restores it on lights-off / next start (tracks its own marker file `map-paused.json`). Setting: **Pause Maps on cluster while lights on** (on by default). No HUD changes. Also: **budget-aware defaults** — the full-panel show now starts at 1440×540 (never 1920×720, which is ~5.3 MB of the ~5.5 MB/s budget — the reason the renderer stalled the layer). Garland frames send **only the changed bulbs** (a few KB instead of ~845 KB), at 4 fps. A layer that the renderer **stalls** now falls back down the ladder (smaller, then garland) instead of stopping everything.
+
 ## Reference and attribution
 
 The implementation follows the public `cluster-render` image-layer API used by the `Cluster Themes` app. The bundled Node client is copied from the MGU `custom_cluster` app and retains its MPL-2.0 license and copyright notice. The artwork and animation code in `show.js` / `garland.js` is original to this app.

@@ -128,8 +128,23 @@ mgu.run({
         player.setCharacter(cfg.character);
         huBackend = player.backend();
         // over CarPlay: the engine sound is added into the music stream, the speakers stay CarPlay's
+        let mixFailStreak = 0;
         const mix = new RingMixPlayer({ synth: player.synth, log, onState: (s) => {
-            if (s.status === 'error') say('CarPlay mix: ' + s.detail);
+            if (s.status === 'error') {
+                mixFailStreak++;
+                log.warn('carplay mix error ' + mixFailStreak + ' in a row (' + s.detail + ')');
+                if (mixFailStreak >= 3 && cfg.output === 'carplay') {
+                    // three failures in a row means this route does not work on this car/firmware:
+                    // fall back to the phone instead of failing silently forever
+                    cfg.output = 'phone'; cfg.cpPreferred = false; save();
+                    mixFailStreak = 0;
+                    say('CarPlay mix failed repeatedly - switched to phone output. See Setup > Test');
+                } else {
+                    say('CarPlay mix: ' + s.detail);
+                }
+            } else if (s.status === 'playing') {
+                mixFailStreak = 0;
+            }
             log.info('CarPlay mix ' + s.status + (s.detail ? ': ' + s.detail : ''));
             dirty = true;
         } });
@@ -262,6 +277,7 @@ mgu.run({
                 const finish = () => {
                     if (--pending > 0) return;
                     huTest.lines = mixLines.concat(huLines); huTest.busy = false; dirty = true;
+                    try { fs.writeFileSync(path.join(ctx.dataDir, 'active-sound-hu-report.txt'), huTest.lines.join('\n')); } catch (e) { log.warn('hu report txt: ' + e.message); }
                 };
                 const mixPart = () => {
                     mixLines.push('--- Over CarPlay (mix) ---');
@@ -279,13 +295,16 @@ mgu.run({
                     const cand = r.candidates.map((c) => c.source + (c.present ? (c.available ? (c.endpoint ? (c.endpoint === 'ok' ? ' ok' : ' endpoint failed') : ' free') : ' unavailable') : ' missing')).join(', ');
                     huTest.text = (r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + ' (' + cand + ')' +
                         (r.frontInUse.length ? '; front speakers used by ' + r.frontInUse.join(', ') : '') + (canProbe ? '' : '; mgu-sound-pcm not installed');
-                    // full result on the page (the row text is cut off): candidates, front sink, every source
+                    // keep the card readable: the mix section above is what fails; the source lists stay short
+                    const avail = r.sources.filter((x) => x.available).map((x) => x.name);
+                    const unav = r.sources.filter((x) => !x.available).map((x) => x.name);
+                    const cap = (list, n) => (list.length <= n ? list.join(', ') : list.slice(0, n).join(', ') + '... +' + (list.length - n) + ' more');
                     huLines.push('--- Head unit sources ---');
                     huLines.push((r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + '  -  ' + cand + (canProbe ? '' : '  -  PCM Output tool not installed'));
                     huLines.push('Front speakers: ' + (r.frontSink ? (r.frontInUse.length ? 'used by ' + r.frontInUse.join(', ') : 'free') : 'MediaSink_Front not found'));
-                    huLines.push('Available (' + r.sources.filter((x) => x.available).length + '/' + r.sources.length + '): ' +
-                        r.sources.filter((x) => x.available).map((x) => x.name).join(', '));
-                    huLines.push('Unavailable: ' + (r.sources.filter((x) => !x.available).map((x) => x.name).join(', ') || '-'));
+                    huLines.push('Available (' + avail.length + '/' + r.sources.length + '): ' + cap(avail, 8));
+                    huLines.push('Unavailable (' + unav.length + '): ' + cap(unav, 8));
+                    huLines.push('Full lists: active-sound-hu-report.txt in the app folder');
                     log.info('hu test: ' + huTest.text + ' - ' + r.sources.length + ' sources, report ' + file);
                     finish();
                 };

@@ -461,7 +461,7 @@
       "id": "active_sound_drive",
       "kind": "app",
       "title": "Active Sound Drive",
-      "version": "0.6.9",
+      "version": "0.6.10",
       "path": "apps/active_sound_drive",
       "icon": "icon.png",
       "mguHmi": [
@@ -485,14 +485,11 @@
       "id": "cristmas_cluster",
       "kind": "app",
       "title": "CristmasCluster",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "path": "apps/cristmas_cluster",
       "mguHmi": [
         "ID7"
       ],
-      "requires": {
-        "cluster-render": "0.4.0"
-      },
       "build": {
         "python": "tools/build_store_app.py",
         "args": [
@@ -500,6 +497,9 @@
         ],
         "sdk": "oap-sdk",
         "output": "dist/{id}@{version}.tgz"
+      },
+      "requires": {
+        "cluster-render": "0.4.0"
       }
     }
   ]

@@ -260,7 +260,13 @@ class RingMixPlayer {
             if (out.length > 500) out = '';
         });
         child.on('error', (e) => this.fail(run, 'mixer: ' + e.message));
-        child.stdin.on('error', (e) => this.fail(run, 'music stream: ' + e.message));
+        // EPIPE means the mixer already died; its stderr (the real reason) may not have been
+        // delivered yet. If we already know the cause, fail now; otherwise give it a moment so the
+        // mixer's own message (e.g. "Musikstrom ...: [Errno 13] Permission denied") wins over the bare pipe error.
+        child.stdin.on('error', (e) => {
+            if (run.said) { this.fail(run, 'music stream: ' + e.message); return; }
+            setTimeout(() => this.fail(run, 'music stream: ' + e.message), 150);
+        });
         // Do not keep queueing PCM into a backed-up child pipe. On drain, discard stale catch-up
         // audio and resume close to the live timeline; this bounds memory and prevents long lag.
         child.stdin.on('drain', () => {
@@ -303,8 +309,9 @@ class RingMixPlayer {
 
     fail(run, msg) {
         if (this.run !== run) return;
-        // A broker pipe is a symptom: the reason is what the mixer printed before it went away.
-        const said = run.said ? ' - ' + run.said : '';
+        // A broken pipe is a symptom: the reason is what the mixer printed before it went away.
+        // If the mixer printed nothing, say so and point at where the real error is logged.
+        const said = run.said ? ' - ' + run.said : ' (mixer gave no details; see Setup > Mix + head unit test or the app log)';
         this.stop();
         this.state('error', msg + said);
     }

@@ -13,17 +13,24 @@ const Car = require('./kit/car');
 const { ClusterRender } = require('./cluster_render_client');
 const { makeArtwork, scaleArtwork, updateIcons, W, H } = require('./show');
 const garland = require('./garland');
+const { MapCtl } = require('./waze');
 const { isSafelyParked, hasPanelTarget } = require('./safety');
 
-// Pixel-memory fallback ladder for the full-panel show. Full size first; each step
-// is ~40% less memory than the previous.
-var FALLBACK_SCALES = [1, 0.75, 0.6, 0.5, 0.4];
+// Pixel-memory fallback ladder for the full-panel show. Full size never fits under the
+// renderer's ~5.5 MB/s shared budget (one 1920x720 RGBA frame is 5.28 MB), so start at 0.75
+// and step down on refusal or stall.
+const FALLBACK_SCALES = [0.75, 0.6, 0.5, 0.4];
 
 mgu.run({
     async start(ctx) {
         const ui = ctx.ui, log = ctx.log, settings = ctx.settings;
         const car = new Car(ctx, ['speed', 'gear'], { pollMs: 3000 });
         const cr = new ClusterRender('cristmas_cluster');
+        const mapCtl = new MapCtl({ dataDir: ctx.dataDir, log: ctx.log });
+
+        // If we paused the map on a previous run and never restored it (crash / killed),
+        // put it back now that the lights are off at startup.
+        mapCtl.on();
 
         let requested = false;          // user toggled lights on
         let mode = 'off';               // 'off' | 'park' | 'drive'
@@ -46,6 +53,7 @@ mgu.run({
         let phase = 0;
         let garlandT0 = 0;
         let lastGarlandDraw = 0;
+        let gstrip = null;                // garland delta renderer (createRenderer)
         let animTimer = null;
         const rendererCheckStarted = Date.now();
 
@@ -65,14 +73,24 @@ mgu.run({
             if (layerRef) {
                 const old = layerRef;
                 layerRef = 0; panelView = null; panelReady = false; rendererLayerState = 'off';
+                gstrip = null;
                 try { cr.set(old, { visible: false }); } catch (_) {}
                 try { cr.drop(old); } catch (_) {}
             }
         }
 
+        function pauseMap() {
+            if (settings.get('pauseMap') === false) return; // user opted out in settings
+            mapCtl.off();
+        }
+        function resumeMap() {
+            mapCtl.on();   // no-op unless WE paused it
+        }
+
         function stopAll(reason, nextMode) {
             if (animTimer) { clearInterval(animTimer); animTimer = null; }
             clearLayer();
+            resumeMap();                   // give the cluster back to the map
             requested = false;               // stopping must survive the next tick()
             mode = nextMode || 'off';
             if (reason) { notice = reason; }
@@ -125,7 +143,9 @@ mgu.run({
         // ---------- garland (drive) mode ----------
 
         function startGarland(extraNote) {
-            const buf = garland.render(0, settings.get('brightness') || 'normal');
+            gstrip = garland.createRenderer();
+            const frame = gstrip.frame(0, settings.get('brightness') || 'normal');
+            const buf = frame.buf;
             const ref = cr.image({ target: 'panel', klass: 'overlay', z: 30,
                 x: 0, y: 0, w: garland.W, h: garland.H, iw: garland.W, ih: garland.H, visible: true });
             if (!ref) {
@@ -222,10 +242,14 @@ mgu.run({
                 if (cursor >= panelView.icons.length) cursor = 0;
             } else if (mode === 'drive') {
                 const now = Date.now();
-                if (now - lastGarlandDraw >= 180) {
+                if (now - lastGarlandDraw >= 250 && gstrip) {
                     lastGarlandDraw = now;
-                    const buf = garland.render((now - garlandT0) / 1000, settings.get('brightness') || 'normal');
-                    if (!cr.pixels(layerRef, null, buf)) {
+                    const d = gstrip.delta((now - garlandT0) / 1000, settings.get('brightness') || 'normal');
+                    if (!d) return;
+                    // first call returns a full frame (no prev buffer); later calls send only the changed bulbs
+                    if (d.rects === null) {
+                        if (!cr.pixels(layerRef, null, d.buf)) stopAll('Renderer rejected the garland update.');
+                    } else if (d.rects.length && !cr.pixels(layerRef, d.rects, d.bytes)) {
                         stopAll('Renderer rejected the garland update.');
                     }
                 }
@@ -263,6 +287,19 @@ mgu.run({
             if (layerRefEvent !== layerRef) return;
             rendererLayerState = state;
             if (['error', 'hidden', 'stalled', 'suspended'].indexOf(state) >= 0 && requested) {
+                if (mode === 'park' && state === 'stalled') {
+                    // Budget starvation (another cluster app drawing): fall back to a
+                    // smaller layer, then to the garland, instead of going dark.
+                    if (parkScaleIndex + 1 < FALLBACK_SCALES.length) {
+                        const next = parkScaleIndex + 1;
+                        log.warn('panel layer stalled; retrying at scale ' + FALLBACK_SCALES[next]);
+                        clearLayer();
+                        tryParkScale(next);
+                        return;
+                    }
+                    fallbackToGarland('Renderer stalled the panel layer.');
+                    return;
+                }
                 stopAll('Lights stopped by renderer (' + state + (reason ? ': ' + reason : '') + ').');
             }
         });
@@ -294,12 +331,13 @@ mgu.run({
             }
             requested = true;
             parkBlocked = false;   // fresh attempt every time the user switches the lights on
-            ensureAnimTimer();
+            pauseMap();            // free the cluster's upload budget for our layer(s)
             const want = desiredMode();
             if (want === 'off') {
-                // not parked and garland disabled in settings
-                notice = 'Park and stop (0 km/h) for the full show, or enable "While driving: garland" in Settings.';
+                // not parked and garland disabled in settings: nothing to draw, give the map back
                 requested = false;
+                resumeMap();
+                notice = 'Park and stop (0 km/h) for the full show, or enable "While driving: garland" in Settings.';
                 updateButtons();
                 return;
             }
@@ -318,6 +356,19 @@ mgu.run({
 
         function rendererTargetsOrDash() { return cr.targets || rendererTargets || 'none reported'; }
 
+        // One-line status for the maps-on-cluster integration (for the main screen).
+        function mapLine() {
+            try {
+                if (settings.get('pauseMap') === false) return 'sharing (pause disabled in Settings)';
+                if (mapCtl.pausedByUs()) return 'paused while lights are on';
+                const st = mapCtl.status();
+                if (!st) return 'not detected';
+                return st.cluster ? 'showing' : 'not on cluster';
+            } catch (e) {
+                return 'unknown';
+            }
+        }
+
         updateButtons();
 
         ctx.loop('MAIN', 4, async () => {
@@ -330,6 +381,7 @@ mgu.run({
             cv.text('Vehicle: ' + (parked ? 'Park - 0 km/h (live)' : 'in motion / not confirmed parked'), 56, 255, 23, t.text, { literal: true });
             cv.text('cluster-render: ' + (cr.ready ? rendererState : (Date.now() - rendererCheckStarted > 5000 ? 'not detected / not running' : 'checking...')),
                 56, 305, 21, cr.ready && rendererState === 'ready' ? '#35d98b' : t.warn, { literal: true });
+            cv.text('Map on cluster: ' + mapLine(), 56, 333, 17, t.dim, { literal: true });
             if (showInstallHelp && cr.ready) {
                 cv.text('Backend: ' + (cr.backend || 'unknown') + (rendererBudget ? ' · ' + rendererBudget : ''), 56, 355, 21, t.text, { literal: true });
                 cv.text('Targets: ' + rendererTargetsOrDash(), 56, 388, 21, t.text, { literal: true });

@@ -117,4 +117,81 @@ function render(t, brightness) {
     return buf;
 }
 
-module.exports = { render: render, W: W, H: H, BULBS: GARLAND.bulbs.length };
+// ---- delta rendering: only the bulbs that changed are sent over the socket ----
+// The cluster-render budget is small (about 5.5 MB/s shared with BMW's own cluster), so a
+// full-frame upload per tick is not acceptable. The wire and swag geometry never change, so
+// the delta is exactly the set of bulb boxes whose pixels differ.
+const BULB_BOX = { x: 19, yTop: 17, yBot: 19 };
+const MAX_RECTS = 16;
+
+function diffBulbs(prev, buf) {
+    const rects = [];
+    for (let i = 0; i < GARLAND.bulbs.length; i++) {
+        const b = GARLAND.bulbs[i];
+        const x0 = Math.max(0, Math.floor(b.x) - BULB_BOX.x), x1 = Math.min(W, Math.floor(b.x) + BULB_BOX.x + 1);
+        const y0 = Math.max(0, b.y - BULB_BOX.yTop), y1 = Math.min(H, b.y + BULB_BOX.yBot + 1);
+        let diff = false;
+        for (let y = y0; y < y1 && !diff; y++) {
+            const row = y * W * 4;
+            for (let x = x0; x < x1; x++) {
+                const o = row + x * 4;
+                if (buf[o] !== prev[o] || buf[o + 1] !== prev[o + 1] || buf[o + 2] !== prev[o + 2] || buf[o + 3] !== prev[o + 3]) { diff = true; break; }
+            }
+        }
+        if (diff) rects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    }
+    while (rects.length > MAX_RECTS) {
+        let bi = -1, bj = -1, best = Infinity;
+        for (let i = 0; i < rects.length; i++) {
+            for (let j = i + 1; j < rects.length; j++) {
+                const x0 = Math.min(rects[i].x, rects[j].x), y0 = Math.min(rects[i].y, rects[j].y);
+                const x1 = Math.max(rects[i].x + rects[i].w, rects[j].x + rects[j].w);
+                const y1 = Math.max(rects[i].y + rects[i].h, rects[j].y + rects[j].h);
+                const a = (x1 - x0) * (y1 - y0);
+                if (a < best) { best = a; bi = i; bj = j; }
+            }
+        }
+        const x0 = Math.min(rects[bi].x, rects[bj].x), y0 = Math.min(rects[bi].y, rects[bj].y);
+        const x1 = Math.max(rects[bi].x + rects[bi].w, rects[bj].x + rects[bj].w);
+        const y1 = Math.max(rects[bi].y + rects[bi].h, rects[bj].y + rects[bj].h);
+        rects.splice(bj, 1);
+        rects.splice(bi, 1, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    }
+    return rects;
+}
+
+function packRects(buf, rects) {
+    const parts = [];
+    let total = 0;
+    for (let i = 0; i < rects.length; i++) {
+        const r = rects[i];
+        for (let y = r.y; y < r.y + r.h; y++) {
+            const s = (y * W + r.x) * 4;
+            parts.push(buf.slice(s, s + r.w * 4));
+            total += r.w * 4;
+        }
+    }
+    return total ? Buffer.concat(parts, total) : null;
+}
+
+/** Stateful strip renderer. frame() for the first (full) upload; delta() for the animation. */
+function createRenderer() {
+    let prev = null;
+    return {
+        frame: function (t, brightness) {
+            const buf = render(t, brightness);
+            prev = buf;
+            return { buf: buf };
+        },
+        delta: function (t, brightness) {
+            const buf = render(t, brightness);
+            if (!prev) { prev = buf; return { full: buf, rects: null, bytes: null }; }
+            const rects = diffBulbs(prev, buf);
+            prev = buf;
+            if (!rects.length) return { buf: buf, rects: [], bytes: null };
+            return { buf: buf, rects: rects, bytes: packRects(buf, rects) };
+        }
+    };
+}
+
+module.exports = { render: render, createRenderer: createRenderer, W: W, H: H, BULBS: GARLAND.bulbs.length };
