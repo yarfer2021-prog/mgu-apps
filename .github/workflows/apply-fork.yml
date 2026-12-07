@@ -1,8 +1,9 @@
 name: apply-active-sound-drive
 
 # Runs once, when active-sound-drive.zip is pushed into the fork.
-# It unpacks the app and the mixer tool and adds both entries to mgu-repo.json,
-# then removes the zip. Nothing else in the repository is touched.
+# It unpacks the app and the mixer tool and adds the entries to mgu-repo.json,
+# then commits and pushes (or opens a PR when the branch is protected).
+# Nothing else in the repository is touched.
 on:
   push:
     paths:
@@ -10,37 +11,97 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write      # to commit the unpacked tree
+  pull-requests: write # to open a PR when the branch is protected
 
 jobs:
   apply:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preflight checks
+        run: |
+          echo "node: $(node --version 2>/dev/null || echo missing)"
+          echo "python3: $(python3 --version 2>/dev/null || echo missing)"
+          echo "unzip: $(unzip -v 2>/dev/null | head -n1 || echo missing)"
+          ls -la active-sound-drive.zip || { echo "::error::active-sound-drive.zip is missing in the repository root"; exit 1; }
+          if ! (command -v unzip >/dev/null && unzip -tq active-sound-drive.zip >/dev/null); then
+            echo "::error::active-sound-drive.zip is not a valid zip archive (LFS pointer? corruption?)"
+            head -c 200 active-sound-drive.zip | od -c | head -5 || true
+            exit 1
+          fi
+          echo "zip OK"
+          if [ -f mgu-repo.json ]; then
+            python3 -c "import json,sys; json.load(open('mgu-repo.json', encoding='utf-8-sig'))" \
+              && echo "mgu-repo.json: valid JSON" \
+              || { echo "::error::mgu-repo.json exists but is not valid JSON (BOM is fine, syntax is not). Fix or delete it, then re-run."; head -c 400 mgu-repo.json; exit 1; }
+          else
+            echo "mgu-repo.json: missing (will be created)"
+          fi
 
       - name: Unpack
         run: |
-          test -f active-sound-drive.zip || { echo "active-sound-drive.zip is missing in the repository root"; exit 1; }
-          unzip -o active-sound-drive.zip -d .
+          if command -v unzip >/dev/null; then
+            unzip -o active-sound-drive.zip -d .
+          else
+            python3 -m zipfile -e active-sound-drive.zip .
+          fi
           rm active-sound-drive.zip
 
       - name: Add the MGU Store catalog entries
         run: |
           python3 - <<'PY'
-          import json
-          snip = json.load(open('mgu-repo.snippet.json'))['components']
+          import json, sys
+          try:
+              snip = json.load(open('mgu-repo.snippet.json', encoding='utf-8-sig'))['components']
+          except Exception as e:
+              sys.exit('active-sound-drive.zip -> mgu-repo.snippet.json is unreadable: %s' % e)
           ids = {c['id'] for c in snip}
-          repo = json.load(open('mgu-repo.json'))
-          repo['components'] = [c for c in repo['components'] if c['id'] not in ids] + snip
-          json.dump(repo, open('mgu-repo.json', 'w'), indent=2)
-          open('mgu-repo.json', 'a').write('\n')
+          try:
+              repo = json.load(open('mgu-repo.json', encoding='utf-8-sig'))
+              if not isinstance(repo, dict):
+                  raise ValueError('top level is not an object')
+          except FileNotFoundError:
+              repo = {'components': []}
+          except Exception as e:
+              sys.exit('mgu-repo.json is not valid JSON: %s (fix it or delete it and re-run)' % e)
+          repo.setdefault('components', [])
+          repo['components'] = [c for c in repo['components'] if c.get('id') not in ids] + snip
+          with open('mgu-repo.json', 'w', encoding='utf-8', newline='\n') as f:
+              json.dump(repo, f, indent=2)
+              f.write('\n')
           print('catalog entries:', ', '.join(sorted(ids)))
           PY
 
       - name: Commit
+        id: commit
         run: |
           git config user.name "active-sound-drive"
           git config user.email "actions@users.noreply.github.com"
           git add -A
-          git commit -m "Add Active Sound Drive 0.6.2 (drive modes, head-unit output, CarPlay mix)" || echo "nothing to commit"
-          git push
+          if git diff --staged --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "nothing to commit"
+            exit 0
+          fi
+          VERSION=$(python3 -c "import json; print(json.load(open('apps/active_sound_drive/app.json', encoding='utf-8-sig'))['version'])" 2>/dev/null || echo unknown)
+          git commit -m "Update Active Sound Drive to $VERSION (drive modes, head-unit output, CarPlay mix)"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push (or open a PR when the branch is protected)
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git push; then
+            echo "pushed to ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+          echo "::warning::Direct push rejected (protected branch or insufficient permission) - opening a pull request instead"
+          BRANCH="apply/active-sound-drive-${{ github.run_id }}"
+          git checkout -b "$BRANCH"
+          git push -u origin "$BRANCH"
+          gh pr create --title "Add Active Sound Drive (automated)" --body "Unpacked active-sound-drive.zip and registered the components in mgu-repo.json." --head "$BRANCH" --base "${{ github.event.repository.default_branch }}"
