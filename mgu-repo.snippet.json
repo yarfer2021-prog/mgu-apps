@@ -1,5 +1,5 @@
 {
-  "_comment": "Merge all component objects into the components array of mgu-repo.json in your fork of the repository.",
+  "_comment": "Add these objects to the components array of mgu-repo.json in your fork of the repository.",
   "components": [
     {
       "id": "mgu-sound-mix",
@@ -41,9 +41,6 @@
       "mguHmi": [
         "ID7"
       ],
-      "requires": {
-        "cluster-render": "0.4.0"
-      },
       "build": {
         "python": "tools/build_store_app.py",
         "args": [
@@ -51,6 +48,9 @@
         ],
         "sdk": "oap-sdk",
         "output": "dist/{id}@{version}.tgz"
+      },
+      "requires": {
+        "cluster-render": "0.4.0"
       }
     }
   ]
