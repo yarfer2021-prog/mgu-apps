@@ -46,6 +46,19 @@ jobs:
             echo "mgu-repo.json: missing (will be created)"
           fi
 
+      - name: Delete files with backslashes in the name
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          out = subprocess.check_output(['git', 'ls-files', '-z'])
+          bad = [p.decode('utf-8', 'surrogateescape') for p in out.split(b'\0') if b'\\' in p]
+          if not bad:
+              print('no backslash-named files')
+          else:
+              subprocess.check_call(['git', 'rm', '-f', '--'] + bad)
+              print('deleted', len(bad), 'backslash-named files')
+          PY
+
       - name: Unpack
         run: |
           python3 - <<'PY'
