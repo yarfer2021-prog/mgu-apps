@@ -1,5 +1,5 @@
 {
-  "_comment": "Add these objects to the components array of mgu-repo.json in your fork of the repository.",
+  "_comment": "Merge all component objects into the components array of mgu-repo.json in your fork of the repository.",
   "components": [
     {
       "id": "mgu-sound-mix",
@@ -12,7 +12,7 @@
       "id": "active_sound_drive",
       "kind": "app",
       "title": "Active Sound Drive",
-      "version": "0.6.10",
+      "version": "0.6.9",
       "path": "apps/active_sound_drive",
       "icon": "icon.png",
       "mguHmi": [
@@ -41,6 +41,9 @@
       "mguHmi": [
         "ID7"
       ],
+      "requires": {
+        "cluster-render": "0.4.0"
+      },
       "build": {
         "python": "tools/build_store_app.py",
         "args": [
@@ -48,9 +51,6 @@
         ],
         "sdk": "oap-sdk",
         "output": "dist/{id}@{version}.tgz"
-      },
-      "requires": {
-        "cluster-render": "0.4.0"
       }
     }
   ]
