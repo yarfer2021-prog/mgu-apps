@@ -49,16 +49,51 @@ jobs:
       - name: Unpack
         run: |
           python3 - <<'PY'
-          import zipfile, os
-          with zipfile.ZipFile('active-sound-drive.zip') as z:
-              z.extractall('.')
+          import zipfile, os, sys
+          Z = 'active-sound-drive.zip'
+          # Extract with entry names normalized: a Windows-made zip can store
+          # backslashes, which Linux treats as part of the FILENAME (files like
+          # "apps\active_sound_drive\app.json"). Normalize to '/' and drop anything
+          # that would escape the target directory. Never extract such names verbatim.
+          def norm(name):
+              name = name.replace('\\', '/')
+              parts = []
+              for p in name.split('/'):
+                  if p in ('', '.', '..'):
+                      continue
+                  parts.append(p)
+              return '/'.join(parts)
+          with zipfile.ZipFile(Z) as z:
+              for info in z.infolist():
+                  n = norm(info.filename)
+                  if not n:
+                      continue
+                  if info.is_dir():
+                      os.makedirs(n, exist_ok=True)
+                      continue
+                  d = os.path.dirname(n)
+                  if d:
+                      os.makedirs(d, exist_ok=True)
+                  with z.open(info) as src, open(n, 'wb') as dst:
+                      dst.write(src.read())
+          # refuse to continue if anything with a backslash is still on disk
+          bad = []
+          for root, dirs, files in os.walk('.'):
+              if '.git' in root.split(os.sep):
+                  continue
+              for f in files:
+                  if '\\' in f:
+                      bad.append(os.path.join(root, f))
+          if bad:
+              print('::error::backslash-named files remain after extraction:', bad)
+              sys.exit(1)
           # normalize permissions regardless of how the archive was packed
           for root, dirs, files in os.walk('.'):
               for d in dirs:
                   os.chmod(os.path.join(root, d), 0o755)
               for f in files:
                   os.chmod(os.path.join(root, f), 0o644)
-          print('extracted', len(os.listdir('.')), 'top-level entries')
+          print('extracted OK')
           PY
           rm active-sound-drive.zip
 
