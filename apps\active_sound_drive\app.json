@@ -2,7 +2,7 @@
   "id": "active_sound_drive",
   "title": "Active Sound Drive",
   "description": "Active sound design that follows the engine and the driving mode: 21 synthesized engine sounds driven by real engine speed and torque, re-voiced per driving experience mode (Eco Pro, Comfort, Sport, Sport+). Exhaust pipe model with two banks in stereo; every sound is tunable (pops, bangs, exhaust bass, rasp, resonance, turbo, blow-off, engine brake). Plays on the phone (QR code), on the head unit through a free BMW media source, or mixed into the CarPlay music stream so the sound plays on top of the music. Fork of Active Sound by NamelsMissing.",
-  "version": "0.6.9",
+  "version": "0.6.10",
   "vendor": "NamelsMissing (fork: driving mode)",
   "loggingId": "OASD",
   "iconGlyph": "ASD",

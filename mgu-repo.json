@@ -490,6 +490,9 @@
       "mguHmi": [
         "ID7"
       ],
+      "requires": {
+        "cluster-render": "0.4.0"
+      },
       "build": {
         "python": "tools/build_store_app.py",
         "args": [
@@ -497,9 +500,6 @@
         ],
         "sdk": "oap-sdk",
         "output": "dist/{id}@{version}.tgz"
-      },
-      "requires": {
-        "cluster-render": "0.4.0"
       }
     }
   ]
