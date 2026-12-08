@@ -16,10 +16,13 @@ const garland = require('./garland');
 const { MapCtl } = require('./waze');
 const { isSafelyParked, hasPanelTarget } = require('./safety');
 
-// Pixel-memory fallback ladder for the full-panel show. Full size never fits under the
-// renderer's ~5.5 MB/s shared budget (one 1920x720 RGBA frame is 5.28 MB), so start at 0.75
-// and step down on refusal or stall. 0.3 is the last rung (576x216, ~0.48 MB) for cars where
-// BMW's own cluster leaves almost nothing spare.
+const { BG_FS } = require('./panel_bg');
+
+// Upload-resolution fallback ladder for the full-panel show. The DISPLAY is always the full
+// 1920x720 panel (the icon layer stretches; the opaque background is a shader, so it costs no
+// pixel memory). Only the image layer's iw/ih shrink: one 1920x720 RGBA frame costs
+// 1920*720*4*2 = 11 MB of the service's 16 MiB shared pixel memory (images count twice), so it
+// may never fit under BMW's own load. Start at 0.75 and step down on refusal or stall.
 const FALLBACK_SCALES = [0.75, 0.6, 0.5, 0.4, 0.3];
 
 mgu.run({
@@ -39,6 +42,7 @@ mgu.run({
         let parkBlocked = false;        // panel refused this session until we leave park mode or user re-toggles
         let artworkCache = null;        // full-size artwork, computed once per session
         let layerRef = 0;               // active image layer ref
+        let bgLayerRef = 0;             // fullscreen shader backdrop behind the icon layer (park only)
         let layerKind = null;           // 'panel' | 'garland'
         let panelView = null;           // { pixels, icons, w, h, scale } for the panel mode
         let parkScaleIndex = 0;         // which ladder step we are on
@@ -72,13 +76,36 @@ mgu.run({
         }
 
         function clearLayer() {
-            if (layerRef) {
-                const old = layerRef;
-                layerRef = 0; panelView = null; panelReady = false; rendererLayerState = 'off';
-                gstrip = null;
+            clearImageLayer();
+            if (bgLayerRef) {
+                const old = bgLayerRef;
+                bgLayerRef = 0;
                 try { cr.set(old, { visible: false }); } catch (_) {}
                 try { cr.drop(old); } catch (_) {}
             }
+        }
+
+        // Drop just the icon image (used when stepping down the upload ladder mid-retry).
+        function clearImageLayer() {
+            if (!layerRef) return;
+            const old = layerRef;
+            layerRef = 0; panelView = null; panelReady = false; rendererLayerState = 'off';
+            gstrip = null;
+            try { cr.set(old, { visible: false }); } catch (_) {}
+            try { cr.drop(old); } catch (_) {}
+        }
+
+        // Fullscreen opaque backdrop for park mode: an effect (shader) layer costs NO pixel
+        // memory, so the panel is always fully covered even when the icon image has to shrink.
+        function ensurePanelBg() {
+            if (bgLayerRef) return true;
+            const ref = cr.effect({ target: 'panel', klass: 'overlay', z: 10,
+                x: 0, y: 0, w: W, h: H, fs: BG_FS, time: true });
+            if (!ref) { log.warn('panel backdrop: effect layer refused by the client'); return false; }
+            bgLayerRef = ref;
+            cr.uniform(ref, 'u_size', [W, H]);
+            log.info('panel backdrop (fullscreen shader) created');
+            return true;
         }
 
         function pauseMap() {
@@ -108,9 +135,10 @@ mgu.run({
             const scale = FALLBACK_SCALES[idx];
             if (!artworkCache) artworkCache = makeArtwork(settings.get('brightness') || 'normal');
             panelView = scaleArtwork(artworkCache, scale);
-            const w = panelView.w, h = panelView.h;
+            const iw = panelView.w, ih = panelView.h;   // upload resolution (small)
+            ensurePanelBg();                             // fullscreen opaque shader backdrop behind the icons
             const ref = cr.image({ target: 'panel', klass: 'overlay', z: 20,
-                x: Math.floor((W - w) / 2), y: Math.floor((H - h) / 2), w: w, h: h, iw: w, ih: h, visible: true });
+                x: 0, y: 0, w: W, h: H, iw: iw, ih: ih, sampling: 'bilinear', visible: true });
             if (!ref) {
                 // client-side refusal (bad size): try next step
                 if (idx + 1 < FALLBACK_SCALES.length) return tryParkScale(idx + 1);
@@ -122,10 +150,10 @@ mgu.run({
             layerCreatedAt = Date.now();
             if (!cr.pixels(ref, null, panelView.pixels)) {
                 log.warn('panel image rejected by client at scale ' + scale);
-                if (idx + 1 < FALLBACK_SCALES.length) { clearLayer(); return tryParkScale(idx + 1); }
+                if (idx + 1 < FALLBACK_SCALES.length) { clearImageLayer(); return tryParkScale(idx + 1); }
                 return fallbackToGarland('Panel image rejected by the renderer.');
             }
-            log.info('park layer created at scale ' + scale + ' (' + w + 'x' + h + ')');
+            log.info('park layer created fullscreen, upload ' + scale + 'x (' + iw + 'x' + ih + ')');
         }
 
         function fallbackToGarland(reason) {
@@ -187,7 +215,7 @@ mgu.run({
             if (next === 'park') {
                 tryParkScale(parkScaleIndex);
                 if (mode === 'park' && layerRef) {
-                    notice = 'Lights on. Turn them off before driving.' + (panelView && panelView.scale < 1 ? ' (reduced size ' + panelView.scale + 'x)' : '');
+                    notice = 'Lights on. Turn them off before driving.' + (panelView && panelView.scale < 1 ? ' (fullscreen, upload ' + Math.round(panelView.scale * 100) + '%)' : '');
                 }
             } else if (next === 'drive') {
                 startGarland('');
@@ -211,7 +239,7 @@ mgu.run({
                     if (parkScaleIndex + 1 < FALLBACK_SCALES.length) {
                         const next = parkScaleIndex + 1;
                         log.warn('panel layer not confirmed; retrying at scale ' + FALLBACK_SCALES[next]);
-                        clearLayer();
+                        clearImageLayer();
                         tryParkScale(next);
                     } else {
                         fallbackToGarland('Renderer did not confirm the panel layer.');
@@ -287,6 +315,16 @@ mgu.run({
             log.info('renderer ' + rendererBudget);
         });
         cr.on('layer', (layerRefEvent, state, reason) => {
+            if (layerRefEvent === bgLayerRef) {
+                if (['error', 'hidden', 'stalled', 'suspended'].indexOf(state) >= 0) {
+                    // backdrop trouble must never kill the show: drop it and keep the icons
+                    log.warn('panel backdrop ' + state + (reason ? ' (' + reason + ')' : '') + '; continuing without it');
+                    const old = bgLayerRef; bgLayerRef = 0;
+                    try { cr.set(old, { visible: false }); } catch (_) {}
+                    try { cr.drop(old); } catch (_) {}
+                }
+                return;
+            }
             if (layerRefEvent !== layerRef) return;
             rendererLayerState = state;
             if (state === 'shown') garlandRetry = 0;
@@ -297,7 +335,7 @@ mgu.run({
                     if (parkScaleIndex + 1 < FALLBACK_SCALES.length) {
                         const next = parkScaleIndex + 1;
                         log.warn('panel layer stalled; retrying at scale ' + FALLBACK_SCALES[next]);
-                        clearLayer();
+                        clearImageLayer();
                         tryParkScale(next);
                         return;
                     }
@@ -322,7 +360,7 @@ mgu.run({
             if (mode === 'park' && parkScaleIndex + 1 < FALLBACK_SCALES.length) {
                 log.warn('panel layer refused at scale ' + FALLBACK_SCALES[parkScaleIndex] + ' (' + why + '); retrying smaller');
                 const next = parkScaleIndex + 1;
-                clearLayer();
+                clearImageLayer();
                 tryParkScale(next);
             } else if (mode === 'park') {
                 fallbackToGarland('Renderer refused the panel layer (' + why + ').');
@@ -398,7 +436,7 @@ mgu.run({
             if (showInstallHelp && cr.ready) {
                 cv.text('Backend: ' + (cr.backend || 'unknown') + (rendererBudget ? ' · ' + rendererBudget : ''), 56, 355, 21, t.text, { literal: true });
                 cv.text('Targets: ' + rendererTargetsOrDash(), 56, 388, 21, t.text, { literal: true });
-                cv.text('Layer: ' + rendererLayerState + (mode === 'park' && panelView && panelView.scale < 1 ? ' (reduced x' + panelView.scale + ')' : ''), 56, 421, 21, t.text, { literal: true });
+                cv.text('Layer: ' + rendererLayerState + (mode === 'park' && panelView && panelView.scale < 1 ? ' (upload ' + Math.round(panelView.scale * 100) + '%, fullscreen)' : ''), 56, 421, 21, t.text, { literal: true });
                 if (rendererState === 'unsupported') cv.text('Update Cluster renderer in MGU Store for panel:1920x720.', 56, 454, 17, t.warn, { literal: true });
             } else if (showInstallHelp || (!cr.ready && Date.now() - rendererCheckStarted > 5000)) {
                 cv.text('To get the required renderer:', 56, 355, 21, t.text, { literal: true });

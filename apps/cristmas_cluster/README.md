@@ -44,14 +44,18 @@ Requires the repository's `cluster-render` app at version 0.4.0 or later and an 
 
 If you run **Maps on cluster** (`robertnisipeanu/idrive-apps`) together with CristmasCluster, both draw on the same cluster and share the renderer's ~5.5 MB/s upload budget. CristmasCluster therefore **pauses the map on the cluster while its lights are on** and turns it back on when the lights go off (the **Pause Maps on cluster while lights on** setting, on by default). Only the cluster slot is touched; a HUD map, if any, is left alone. If the app crashes while the lights are on, the map is restored automatically on the next start.
 
-## 1.3.0 — smaller footprint for cars where the BMW cluster eats most of the renderer budget
+## 1.3.0 — fullscreen like the cluster-themes apps, at a fraction of the memory
 
-On-device report after 1.2.0: with every other app off the cluster (Maps on cluster correctly paused), the full-panel show still ended in **"Not enough cluster graphics memory"** and the lights were later stopped with **"lights stopped by renderer stalled"**. The remaining levers:
+On-device report after 1.2.0: with every other app off the cluster (Maps on cluster correctly paused), the full-panel show still ended in **"Not enough cluster graphics memory"**, the panel never filled the screen, and the lights were later stopped with **"lights stopped by renderer stalled"**. Two structural fixes, modelled on how the cluster-themes app draws the whole panel:
 
-1. **Garland strip is 64 px tall now** (was 110) — the bulbs only occupy the top ~54 rows, nothing else changed visually. The strip is **~0.5 MB** instead of ~0.85 MB, and that is the difference between "BMW's own cluster leaves room" and "nothing fits".
-2. **The panel fallback ladder gains a 0.3 rung** (576×216, ~0.48 MB) for cars where even 0.4 (768×288, ~0.88 MB) is refused or stalled.
-3. **A stalled garland gets one automatic rebuild** before the app gives up (previously the first stall stopped the lights). The retry sends a fresh full frame once; if the renderer stalls that too, the app stops with the reason in the status line.
-4. The "Not enough cluster graphics memory" message now tells you to close other cluster apps **or set While driving → garland**, which is the mode that needs the least memory.
+1. **Fullscreen opaque backdrop as a shader layer.** `cr.effect` layers cost **no pixel memory at all** (they are evaluated on the GPU), so the park show now opens with a fullscreen `effect` layer (`panel_bg.js`): deep navy panel, two gauge arcs, faint twinkling star field. BMW's gauges are fully covered and the show can never degrade into a small centred rectangle.
+2. **The icon layer is always displayed fullscreen.** The upload (`iw`/`ih`) shrinks down the fallback ladder (0.75 → 0.6 → 0.5 → 0.4 → 0.3, bilinear-upscaled to 1920×720), but the on-screen rect is always the whole panel — this is exactly what the image layer's separate `sampling: 'bilinear'` (a rect of another size than the image) and `w`/`h` vs `iw`/`ih` fields are for. Memory charged is only the small upload (e.g. 576×216 ≈ 0.5 MB instead of 11 MB for 1920×720), and it never shrinks on screen.
+
+Also in 1.3.0:
+
+3. **Garland strip is 64 px tall** (was 110) — the bulbs only occupy the top ~54 rows. **~0.5 MB** instead of ~0.85 MB per frame.
+4. **A stalled garland gets one automatic rebuild** before the app gives up (previously the first stall stopped the lights).
+5. The "Not enough cluster graphics memory" message now tells you to close other cluster apps **or set While driving → garland**, which is the mode that needs the least memory.
 
 Note: BMW's own cluster content goes through the same renderer and its ~5.5 MB/s budget — no other app being installed does **not** guarantee a free budget. Check **Renderer status** in the app: the `budget` line shows what the service reports (e.g. `budget 512/1024 KB/s`), and the `Layer:` line shows the live layer state. If even the garland stalls there, the car's budget is smaller than the strip; nothing more can be uploaded safely.
 

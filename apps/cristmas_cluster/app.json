@@ -1,8 +1,8 @@
 {
   "id": "cristmas_cluster",
   "title": "CristmasCluster",
-  "description": "Animated holiday lights for the instrument cluster: a full-panel multicolour light show while parked, and a thin glowing garland on the top edge while driving (cluster stays fully visible). Falls back to a smaller layer when the renderer is short on pixel memory. Pauses Maps on Cluster while the lights are on so the two apps do not fight over the cluster.",
-  "version": "1.3.0",
+  "description": "Animated holiday lights on the whole instrument cluster, drawn like the cluster-themes apps: a fullscreen shader backdrop plus a stretched light layer (small upload, fullscreen display), and a thin glowing garland on the top edge while driving. Falls back automatically when the renderer is short on pixel memory. Pauses Maps on Cluster while the lights are on so the two apps do not fight over the cluster.",
+  "version": "1.3.1",
   "vendor": "custom",
   "loggingId": "CCL1",
   "iconGlyph": "CC",
