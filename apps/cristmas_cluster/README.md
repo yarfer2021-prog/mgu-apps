@@ -44,7 +44,17 @@ Requires the repository's `cluster-render` app at version 0.4.0 or later and an 
 
 If you run **Maps on cluster** (`robertnisipeanu/idrive-apps`) together with CristmasCluster, both draw on the same cluster and share the renderer's ~5.5 MB/s upload budget. CristmasCluster therefore **pauses the map on the cluster while its lights are on** and turns it back on when the lights go off (the **Pause Maps on cluster while lights on** setting, on by default). Only the cluster slot is touched; a HUD map, if any, is left alone. If the app crashes while the lights are on, the map is restored automatically on the next start.
 
-## 1.3.1 — fullscreen like the cluster-themes apps, at a fraction of the memory
+## 1.4.0 - the whole panel is the show: a "wall of telltales"
+
+The 1.3.x layout left most of the panel empty black. 1.4.0 redraws the park-mode screen as a dense field of ISO-style warning telltales:
+
+1. **~80 recognizable telltales** across the whole 1920x720 panel: two dial faces (three rings of icons each), a centre stack with a big fuel-pump symbol, two icon rows and a bottom strip across the full width. Brake, battery, oil, engine, TPMS (horseshoe), coolant thermometer, headlamp, seatbelt, airbag, glow plug, fog lamp, hybrid battery, parking brake, fuel.
+2. **Four colour groups** (red / green / gold / blue) like the garland: the groups **rotate hue together every 5 seconds** and pulse in sequence, so the whole panel ripples in colour waves. Per-icon halo glow included.
+3. Icons are **transparent backdrop artwork** over the fullscreen shader from 1.3.0 — the opaque navy/arcs layer still covers BMW's gauges.
+4. **Updates are partial** (icons redraw in small batches, ~100 ms), so the ~5.5 MB/s renderer budget is untouched.
+5. The icon glyph drawing was rewritten (thick stroked vector glyphs, 12+ symbols) — the old 24 px sprites are gone.
+
+## 1.3.1 - fullscreen like the cluster-themes apps, at a fraction of the memory
 
 On-device report after 1.2.0: with every other app off the cluster (Maps on cluster correctly paused), the full-panel show still ended in **"Not enough cluster graphics memory"**, the panel never filled the screen, and the lights were later stopped with **"lights stopped by renderer stalled"**. Two structural fixes, modelled on how the cluster-themes app draws the whole panel:
 
